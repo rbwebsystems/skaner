@@ -1,6 +1,6 @@
 import {
   loadToCanvas, canvasFromSource, detectDocument, detectCore, detectSize, defaultQuad, warp, enhance,
-  rotateCanvas, canvasToBlob, makeCanvas, MODES,
+  rotateCanvas, canvasToBlob, makeCanvas, MODES, straightenText,
 } from './scanner.js';
 import { buildPdf } from './pdf.js';
 import { store } from './store.js';
@@ -206,7 +206,7 @@ async function detectTick() {
   lastMainDetect = now;
   { const W2 = video.videoWidth, H2 = video.videoHeight; const sz = detectSize(W2, H2);
     const c = makeCanvas(sz.w, sz.h), cg = c.getContext('2d', { willReadFrequently: true }); cg.drawImage(video, 0, 0, sz.w, sz.h);
-    onDetect(detectCore(cg.getImageData(0, 0, sz.w, sz.h).data, sz.w, sz.h, W2, H2, targetQuad)); }
+    onDetect(detectCore(cg.getImageData(0, 0, sz.w, sz.h).data, sz.w, sz.h, W2, H2, targetQuad, true)); }
 }
 
 function onDetect(r) {
@@ -222,7 +222,8 @@ function onDetect(r) {
     const size = Math.max(video.videoWidth, video.videoHeight) || 1;
     const diff = (a, b) => Math.max(...a.map((p, i) => Math.hypot(p.x - b[i].x, p.y - b[i].y)));
     if (!targetQuad) { targetQuad = r.quad; pendingQuad = null; }
-    else if (diff(r.quad, targetQuad) < size * 0.012) { pendingQuad = null; /* titrəmə — yerində saxla */ }
+    else if (diff(r.quad, targetQuad) < size * 0.01) { pendingQuad = null; /* titrəmə — yerində saxla */ }
+    else if (r.tracked) { targetQuad = r.quad; pendingQuad = null; }   // izlənən nəticə sabitdir — dərhal qəbul et
     else if (pendingQuad && diff(r.quad, pendingQuad) < size * 0.015) {
       // təsdiqləndi: iki nəticənin ortasına keç
       targetQuad = r.quad.map((p, i) => ({ x: (p.x + pendingQuad[i].x) / 2, y: (p.y + pendingQuad[i].y) / 2 }));
@@ -249,7 +250,7 @@ function drawOverlay() {
   }
   if (targetQuad) {
     drawnQuad = drawnQuad
-      ? drawnQuad.map((p, i) => ({ x: p.x + (targetQuad[i].x - p.x) * 0.3, y: p.y + (targetQuad[i].y - p.y) * 0.3 }))
+      ? drawnQuad.map((p, i) => ({ x: p.x + (targetQuad[i].x - p.x) * 0.45, y: p.y + (targetQuad[i].y - p.y) * 0.45 }))
       : targetQuad.map(p => ({ ...p }));
     drawAlpha = Math.min(1, drawAlpha + 0.15);
   } else {
@@ -279,7 +280,7 @@ function startDetect() {
   drawAlpha = 0;
   detectBusy = false;
   needReset = true;
-  detectTimer = setInterval(detectTick, 150);
+  detectTimer = setInterval(detectTick, 40);   // fasiləsiz: əvvəlki bitən kimi növbəti
   rafId = requestAnimationFrame(drawOverlay);
 }
 
@@ -352,7 +353,8 @@ $('fileInput').onchange = async (e) => {
     try {
       await nextFrame();
       const src = await loadToCanvas(f);
-      const w = warp(src, detectDocument(src, true).quad);
+      let w = warp(src, detectDocument(src, true).quad);
+      const st = straightenText(w); if (st.applied) w = st.canvas;
       await savePage(null, w, enhance(w, 'auto'), 'auto');
       n++;
     } catch (err) { console.warn(err); }
@@ -548,6 +550,10 @@ $('cropNext').onclick = async () => {
       catch (e) { console.warn('AI:', e); toast('AI alınmadı — adi rejim istifadə olundu'); }
     }
     if (!w) w = warp(crop.src, crop.quad);
+    // Qalan əyri/dalğalı sətirləri düzləşdir
+    busy(true, 'Sətirlər düzləşdirilir…');
+    await nextFrame();
+    try { const st = straightenText(w); if (st.applied) w = st.canvas; } catch (e) { console.warn('straighten:', e); }
     busy(true);
     await openFilter({ isNew: true, warped: w, mode: 'auto' });
   } finally { busy(false); }

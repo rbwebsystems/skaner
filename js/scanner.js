@@ -522,11 +522,34 @@ function refine(q, E, steps) {
   return best;
 }
 
+// İzləmə üçün: künclər yalnız bal nəzərəçarpacaq artanda dəyişir (səs-küyə görə titrəməsin)
+function stickyRefine(q, E) {
+  const s0 = scoreQuad(q, E, false);
+  const r = refine(q, E, [2, 1]);
+  const s1 = scoreQuad(r, E, false);
+  return s1 > s0 + 0.03 ? { q: r, s: s1 } : { q, s: s0 };
+}
+
 // DOM-suz əsas alqoritm (Web Worker-də də işləyir). d: w×h RGBA, W×H: əsl ölçü
 // prior: əvvəlki kadrda tapılmış çərçivə (əsl ölçüdə) — izləmə üçün ona üstünlük verilir
-export function detectCore(d, w, h, W, H, prior = null) {
+export function detectCore(d, w, h, W, H, prior = null, fast = false) {
   const E = edgeMap(d, w, h);
   const cands = [];
+
+  // Sürətli izləmə yolu: əvvəlki çərçivə hələ kənarlara yaxşı oturursa, tam axtarışa ehtiyac yoxdur
+  if (prior && fast) {
+    const k0 = w / W;
+    let q = clampQuad(prior.map(p => ({ x: p.x * k0, y: p.y * k0 })), w - 1, h - 1);
+    if (quadOK(q, w, h)) {
+      const st = stickyRefine(q, E);
+      q = st.q;
+      const sc = st.s;
+      if (sc >= 0.6) {
+        const k = W / w;
+        return { quad: clampQuad(q.map(p => ({ x: p.x * k, y: p.y * k })), W, H), found: true, score: sc, tracked: true };
+      }
+    }
+  }
 
   // 1) Hough xətlərindən
   const lines = houghLines(E);
@@ -550,7 +573,7 @@ export function detectCore(d, w, h, W, H, prior = null) {
   if (prior) {
     const k0 = w / W;
     pq = clampQuad(prior.map(p => ({ x: p.x * k0, y: p.y * k0 })), w - 1, h - 1);
-    if (quadOK(pq, w, h)) { pq = refine(pq, E, [2, 1]); cands.push(pq); } else pq = null;
+    if (quadOK(pq, w, h)) { pq = stickyRefine(pq, E).q; cands.push(pq); } else pq = null;
   }
 
   // Qiymətləndir: kənar dəstəyi × ölçü (böyük sənədə üstünlük)
@@ -859,4 +882,162 @@ export function enhance(src, mode = 'auto') {
   }
   og.putImageData(od, 0, 0);
   return out;
+}
+
+// ---------------------------------------------------------------- Mətn sətirlərini düzləşdirmə
+// AI-dən (və ya adi düzəltmədən) sonra qalan dalğalı/əyri sətirləri düzəldir.
+// Səhifə şaquli zolaqlara bölünür, qonşu zolaqların sətir profilləri müqayisə edilərək
+// hər yerdə şaquli sürüşmə tapılır, sonra şəkil bu sürüşmə xəritəsinə görə yenidən yığılır.
+export function straightenText(src) {
+  const W = src.width, H = src.height;
+  const S = Math.min(1, 1000 / Math.max(W, H));
+  const w = Math.round(W * S), h = Math.round(H * S);
+  const c = makeCanvas(w, h);
+  const g = ctx2d(c);
+  g.imageSmoothingQuality = 'high';
+  g.drawImage(src, 0, 0, w, h);
+  const d = g.getImageData(0, 0, w, h).data;
+
+  const NS = 24, NG = 6;                       // zolaqlar (eninə) və seqmentlər (uzununa)
+  const sw = Math.floor(w / NS);
+  if (sw < 6 || h < 200) return { canvas: src, applied: false };
+
+  // Hər zolağın sətir profili (tündlük), yüksək tezlikli hissə saxlanılır
+  const prof = [];
+  const hr = Math.max(3, Math.round(h / 60));
+  for (let i = 0; i < NS; i++) {
+    const p = new Float32Array(h);
+    for (let y = 0; y < h; y++) {
+      let sum = 0;
+      for (let x = i * sw; x < (i + 1) * sw; x++) {
+        const j = (y * w + x) * 4;
+        sum += 255 - (0.299 * d[j] + 0.587 * d[j + 1] + 0.114 * d[j + 2]);
+      }
+      p[y] = sum / sw;
+    }
+    const lp = boxBlurGray(p, 1, h, hr);
+    for (let y = 0; y < h; y++) p[y] -= lp[y];
+    prof.push(p);
+  }
+
+  // Sətirlər arası məsafə (avtokorrelyasiya) -> qonşu zolaqlar arası maksimal axtarış
+  const mid = NS >> 1;
+  let period = 0;
+  {
+    const p = prof[mid];
+    let best = 0;
+    for (let lag = Math.round(h / 150); lag < h / 8; lag++) {
+      let s = 0;
+      for (let y = 0; y + lag < h; y++) s += p[y] * p[y + lag];
+      if (s > best) { best = s; period = lag; }
+    }
+  }
+  if (!period) return { canvas: src, applied: false };
+  const maxStep = Math.max(2, Math.round(period * 0.35));
+
+  // Hər seqmentdə qonşu zolaqlar arası sürüşmə (zəncirvari, mərkəzdən kənarlara)
+  const segC = [], shift = [];
+  for (let gi = 0; gi < NG; gi++) {
+    const y0 = Math.round(gi * h / NG), y1 = Math.round((gi + 1) * h / NG);
+    const a = Math.max(0, y0 - (y1 - y0) / 2), b = Math.min(h, y1 + (y1 - y0) / 2);
+    segC.push((y0 + y1) / 2);
+    const sh = new Float32Array(NS), wt = new Float32Array(NS);
+    wt[mid] = 1;
+    const step = (from, to) => {
+      const P = prof[from], Q = prof[to];
+      let bestL = 0, bestV = -Infinity;
+      const vals = {};
+      let nP = 0, nQ = 0;
+      for (let y = a | 0; y < b; y++) { nP += P[y] * P[y]; nQ += Q[y] * Q[y]; }
+      // Korrelyasiya: Q-nun (to) profilini P-yə (from) nisbətən sürüşdür
+      const base = sh[from];
+      for (let lag = -maxStep; lag <= maxStep; lag++) {
+        let s = 0;
+        for (let y = a | 0; y < b; y++) {
+          const yp = Math.round(y + base), yq = Math.round(y + base + lag);
+          if (yp < 0 || yp >= h || yq < 0 || yq >= h) continue;
+          s += P[yp] * Q[yq];
+        }
+        vals[lag] = s;
+        if (s > bestV) { bestV = s; bestL = lag; }
+      }
+      // parabola ilə alt-piksel dəqiqlik
+      let sub = 0;
+      if (bestL > -maxStep && bestL < maxStep) {
+        const l = vals[bestL - 1], m = vals[bestL], r = vals[bestL + 1];
+        const den = l - 2 * m + r;
+        if (den < 0) sub = 0.5 * (l - r) / den;
+      }
+      const conf = bestV / (Math.sqrt(nP * nQ) || 1);
+      if (conf > 0.35) { sh[to] = base + bestL + sub; wt[to] = conf; }
+      else { sh[to] = base; wt[to] = 0; }
+    };
+    for (let i = mid + 1; i < NS; i++) step(i - 1, i);
+    for (let i = mid - 1; i >= 0; i--) step(i + 1, i);
+
+    // Hamar əyri: çəkili kvadratik + kub yaxınlaşma (səs-küyü atır)
+    const xs = [], ys = [], ws = [];
+    for (let i = 0; i < NS; i++) if (wt[i] > 0) { xs.push((i - mid) / NS); ys.push(sh[i]); ws.push(wt[i]); }
+    const fit = new Float32Array(NS);
+    if (xs.length >= 6) {
+      const coef = polyfit(xs, ys, ws, 3);
+      for (let i = 0; i < NS; i++) { const x = (i - mid) / NS; fit[i] = coef[0] + coef[1] * x + coef[2] * x * x + coef[3] * x * x * x; }
+    }
+    shift.push(fit);
+  }
+
+  // Ağlabatanlıq: çox kiçikdirsə dəyişmə, çox böyükdürsə (səhv) tətbiq etmə
+  let maxAbs = 0;
+  for (const f of shift) for (const v of f) maxAbs = Math.max(maxAbs, Math.abs(v));
+  if (maxAbs < 3 || maxAbs > h * 0.08) return { canvas: src, applied: false, maxAbs };
+
+  // Tam ölçüdə yenidən yığ: out(x,y) = src(x, y + dy(x,y))
+  const sd = ctx2d(src).getImageData(0, 0, W, H).data;
+  const out = makeCanvas(W, H);
+  const og = ctx2d(out);
+  const od = og.createImageData(W, H);
+  const o = od.data;
+  const k = 1 / S;
+  const colPos = new Float32Array(W), colI = new Int32Array(W);
+  for (let x = 0; x < W; x++) {
+    const fx = Math.min(NS - 1.001, Math.max(0, (x * S) / sw - 0.5));
+    colI[x] = fx | 0; colPos[x] = fx - (fx | 0);
+  }
+  for (let y = 0; y < H; y++) {
+    const ys = y * S;
+    let gi = 0;
+    while (gi < NG - 2 && ys > segC[gi + 1]) gi++;
+    const ty = Math.min(1, Math.max(0, (ys - segC[gi]) / (segC[gi + 1] - segC[gi])));
+    const A = shift[gi], B = shift[gi + 1];
+    for (let x = 0; x < W; x++) {
+      const i = colI[x], t = colPos[x];
+      const da = A[i] + (A[i + 1] - A[i]) * t, db = B[i] + (B[i + 1] - B[i]) * t;
+      let sy = y + (da + (db - da) * ty) * k;
+      if (sy < 0) sy = 0; else if (sy > H - 1.001) sy = H - 1.001;
+      const y0 = sy | 0, ay = sy - y0;
+      const j0 = (y0 * W + x) * 4, j1 = j0 + W * 4, jo = (y * W + x) * 4;
+      o[jo] = sd[j0] + (sd[j1] - sd[j0]) * ay;
+      o[jo + 1] = sd[j0 + 1] + (sd[j1 + 1] - sd[j0 + 1]) * ay;
+      o[jo + 2] = sd[j0 + 2] + (sd[j1 + 2] - sd[j0 + 2]) * ay;
+      o[jo + 3] = 255;
+    }
+  }
+  og.putImageData(od, 0, 0);
+  return { canvas: out, applied: true, maxAbs };
+}
+
+// Çəkili ən kiçik kvadratlar polinomu (dərəcə n)
+function polyfit(xs, ys, ws, n) {
+  const m = n + 1;
+  const A = Array.from({ length: m }, () => new Array(m).fill(0)), b = new Array(m).fill(0);
+  for (let k = 0; k < xs.length; k++) {
+    const pw = [1];
+    for (let i = 1; i <= 2 * n; i++) pw.push(pw[i - 1] * xs[k]);
+    for (let i = 0; i < m; i++) {
+      b[i] += ws[k] * ys[k] * pw[i];
+      for (let j = 0; j < m; j++) A[i][j] += ws[k] * pw[i + j];
+    }
+  }
+  for (let i = 0; i < m; i++) A[i][i] += 1e-6;
+  return solve(A, b);
 }
