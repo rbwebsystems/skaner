@@ -961,31 +961,57 @@ async function savePage(page, warpedCanvas, processedCanvas, mode, adj = null) {
   return p;
 }
 
-async function saveFilter(thenCamera) {
-  if (idJob && filt.isNew) return saveIdSide();
-  busy(true);
+// Telefonun öz kamerası (fayl seçicisi) istifadə olunurmu? O, YALNIZ düymə basılışı anında açıla bilər.
+function usesNativeCamera() {
+  return camModeSetting() === 'native' || camInfo?.mode === 'native' || !navigator.mediaDevices?.getUserMedia;
+}
+
+let saving = false;
+async function saveFilter(thenCamera, pickerOpened = false) {
+  if (!filt) { showDocOrHome(); return; }          // köhnə ekran qalıbsa — ilişmə
+  if (saving) return;                               // iki dəfə basılsa təkrar səhifə yaranmasın
+  saving = true;
   try {
-    await savePage(filt.page, filt.warped, applyAdj(filt.cache.get(filt.mode), filt.adj), filt.mode, filt.adj);
+    if (idJob && filt.isNew) return await saveIdSide();
+    busy(true, 'Saxlanılır…');
+    try {
+      await savePage(filt.page, filt.warped, applyAdj(filt.cache.get(filt.mode), filt.adj), filt.mode, filt.adj);
+    } catch (e) {
+      console.error(e);
+      toast('Saxlanmadı: ' + (e?.message || e), 5000);
+      return;
+    } finally { busy(false); }
+    const wasNew = filt.isNew;
+    closeFilter();
+    crop = null;
+    renderPages();
+    if (thenCamera && !pickerOpened) {
+      if (stream && track?.readyState === 'live' && camInfo?.mode !== 'photo') { show('camera'); startDetect(); }
+      else openCamera();
+    } else {
+      // Telefon kamerası artıq açılıb (və ya sadəcə "Saxla"): arxada sənəd ekranı görünsün.
+      // Amma istifadəçi artıq növbəti şəkli çəkib kəsmə ekranına keçibsə — ona toxunma.
+      stopStream();
+      if (current === 'filter') openDoc(currentDoc); else renderPages();
+      if (wasNew && !thenCamera) toast('Səhifə əlavə olundu');
+    }
   } catch (e) {
     console.error(e);
-    toast('Saxlanmadı: ' + e.message);
-    return;
-  } finally { busy(false); }
-  const wasNew = filt.isNew;
-  closeFilter();
-  crop = null;
-  renderPages();
-  if (thenCamera) {
-    if (stream && track?.readyState === 'live' && camInfo?.mode !== 'photo') { show('camera'); startDetect(); }
-    else openCamera();
-  } else {
-    stopStream();
-    openDoc(currentDoc);
-    if (wasNew) toast('Səhifə əlavə olundu');
+    toast('Xəta: ' + (e?.message || e), 5000);
+    showDocOrHome();
+  } finally {
+    saving = false;
   }
 }
 $('filterSave').onclick = () => saveFilter(false);
-$('fMore').onclick = () => saveFilter(true);
+$('fMore').onclick = () => {
+  // Telefon kamerası rejimində kameranı DƏRHAL (toxunuş anında) aç — saxlama paralel gedir.
+  // Əks halda iPhone fayl seçicisini bloklayır və ekran ilişib qalırdı.
+  if (filt && !(idJob && filt.isNew) && usesNativeCamera()) {
+    $('nativeCam').click();
+    saveFilter(true, true);
+  } else saveFilter(true);
+};
 
 async function editPage(p) {
   busy(true);

@@ -12,8 +12,15 @@ function db() {
         if (!d.objectStoreNames.contains('pages')) d.createObjectStore('pages', { keyPath: 'id' });
         if (!d.objectStoreNames.contains('docs')) d.createObjectStore('docs', { keyPath: 'id' });
       };
-      r.onsuccess = () => res(r.result);
+      r.onsuccess = () => {
+        const d = r.result;
+        // Başqa açıq nüsxə (köhnə versiya) bazanı yeniləmək istəsə — bağla ki, onu bloklamasın
+        d.onversionchange = () => { d.close(); location.reload(); };
+        res(d);
+      };
       r.onerror = () => rej(r.error);
+      // Köhnə versiya hələ açıqdırsa (məs. başqa pəncərədə) — istifadəçiyə de, sonsuz gözləmə olmasın
+      r.onblocked = () => alert('Tətbiqin köhnə versiyası başqa pəncərədə açıqdır. Onu bağlayıb yenidən açın.');
     });
   }
   return dbp;
