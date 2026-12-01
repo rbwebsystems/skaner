@@ -1,6 +1,6 @@
 import {
   loadToCanvas, canvasFromSource, detectDocument, detectCore, detectSize, defaultQuad, warp, enhance,
-  rotateCanvas, canvasToBlob, makeCanvas, MODES, straightenText,
+  rotateCanvas, canvasToBlob, makeCanvas, MODES, straightenText, docAspect,
 } from './scanner.js';
 import { buildPdf } from './pdf.js';
 import { store } from './store.js';
@@ -584,10 +584,9 @@ function cropAround(src, quad, margin = 0.05) {
 }
 
 // AI nəticəsini sənədin həqiqi nisbətinə gətir (künclərdən hesablanır)
-function fitAspect(c, quad) {
-  const d = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
-  const qw = Math.max(d(quad[0], quad[1]), d(quad[3], quad[2]));
-  const qh = Math.max(d(quad[0], quad[3]), d(quad[1], quad[2]));
+function fitAspect(c, quad, srcW, srcH) {
+  const ratio = docAspect(quad, srcW, srcH);
+  const qw = ratio, qh = 1;
   const long = Math.min(2400, Math.max(c.width, c.height));
   const w = qw >= qh ? long : Math.round(long * qw / qh);
   const h = qw >= qh ? Math.round(long * qh / qw) : long;
@@ -607,7 +606,7 @@ async function runAi(src, quad, found) {
     else if (p === 'init') busy(true, 'AI hazırlanır…');
     else busy(true, 'AI sənədi düzəldir…');
   });
-  return found ? fitAspect(out, quad) : out;
+  return found ? fitAspect(out, quad, src.width, src.height) : out;
 }
 
 $('cropNext').onclick = async () => {

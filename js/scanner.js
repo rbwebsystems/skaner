@@ -633,10 +633,48 @@ function homography(from, to) {
 
 const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 
+// Sənədin həqiqi en/hündürlük nisbəti (perspektiv nəzərə alınmaqla).
+// Zhang & He (2007) "Whiteboard scanning and image enhancement": 4 küncdən kameranın fokus
+// məsafəsi və düzbucaqlının həqiqi nisbəti hesablanır. Nəticə standart kağıza (A4, Letter)
+// yaxındırsa, ona yapışdırılır.
+const PAPER = [1 / Math.SQRT2, 8.5 / 11, 8.5 / 14];   // A4/A5/A3 (eyni nisbət), Letter, Legal
+export function docAspect(quad, imgW, imgH) {
+  const [tl, tr, br, bl] = quad;
+  const naive = Math.max(dist(tl, tr), dist(bl, br)) / Math.max(dist(tl, bl), dist(tr, br));
+  const u0 = imgW / 2, v0 = imgH / 2, L = Math.max(imgW, imgH);
+  const P = p => [p.x - u0, p.y - v0, 1];
+  const m1 = P(tl), m2 = P(tr), m3 = P(bl), m4 = P(br);
+  const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const k2 = dot(cross(m1, m4), m3) / dot(cross(m2, m4), m3);
+  const k3 = dot(cross(m1, m4), m2) / dot(cross(m3, m4), m2);
+  const n2 = m2.map((v, i) => k2 * v - m1[i]);
+  const n3 = m3.map((v, i) => k3 * v - m1[i]);
+  // Fokus məsafəsi: hesablanır, mümkün deyilsə (demək olar düz çəkiliş) tipik telefon kamerası
+  // Qarşılıqlı tərəflər şəkildə demək olar paraleldirsə (k≈1), fokus məsafəsi müəyyən olunmur —
+  // onda tipik telefon kamerası götürülür (~26 mm ekvivalent obyektiv)
+  const fTyp = 0.78 * L;
+  let f2 = -(n2[0] * n3[0] + n2[1] * n3[1]) / (n2[2] * n3[2]);
+  const degenerate = Math.abs(k2 - 1) < 0.08 || Math.abs(k3 - 1) < 0.08;
+  if (degenerate || !isFinite(f2) || f2 < (0.45 * L) ** 2 || f2 > (2.2 * L) ** 2) f2 = fTyp * fTyp;
+  const num = (n2[0] ** 2 + n2[1] ** 2) / f2 + n2[2] ** 2;
+  const den = (n3[0] ** 2 + n3[1] ** 2) / f2 + n3[2] ** 2;
+  let r = Math.sqrt(num / den);
+  if (!isFinite(r) || r <= 0 || Math.abs(Math.log(r / naive)) > 0.95) r = naive;  // ağlabatan deyilsə
+  // Standart kağıza yapışdır (portret və ya landşaft)
+  for (const a of PAPER) {
+    for (const t of [a, 1 / a]) if (Math.abs(r / t - 1) < 0.07) return t;
+  }
+  return r;
+}
+
 export function warp(src, quad) {
   const [tl, tr, br, bl] = quad;
-  let W = Math.max(dist(tl, tr), dist(bl, br));
-  let H = Math.max(dist(tl, bl), dist(tr, br));
+  const ratio = docAspect(quad, src.width, src.height);
+  // Ölçü: daha uzun görünən tərəf əsas götürülür, digəri həqiqi nisbətdən
+  const sideW = Math.max(dist(tl, tr), dist(bl, br)), sideH = Math.max(dist(tl, bl), dist(tr, br));
+  let W, H;
+  if (sideH * ratio >= sideW) { H = sideH; W = sideH * ratio; } else { W = sideW; H = sideW / ratio; }
   const s = Math.min(2, MAX_OUT / Math.max(W, H));
   W = Math.max(1, Math.round(W * s)); H = Math.max(1, Math.round(H * s));
 
@@ -819,6 +857,7 @@ function percentile(arr, p) {
 // Rejim parametrləri
 const PRESETS = {
   auto: { color: true, sat: 1.25, gamma: 1.22, sharp: 0.75, white: [205, 240], inkCap: 100 },
+  autoGray: { color: true, sat: 1.2, gamma: 1.45, sharp: 1.0, white: [192, 230], inkCap: 125 },
   text: { color: false, gamma: 1.6, sharp: 1.2, white: [185, 225], inkCap: 135 },
   gray: { color: false, gamma: 1.15, sharp: 0.8, white: [215, 245], inkCap: 90 },
   bw: { color: false, gamma: 1.4, sharp: 1.0, white: [185, 225], inkCap: 135, bw: true },
@@ -829,7 +868,7 @@ export function enhance(src, mode = 'auto') {
   const out = makeCanvas(W, H);
   const og = ctx2d(out);
   if (mode === 'original') { og.drawImage(src, 0, 0); return out; }
-  const P = PRESETS[mode] || PRESETS.auto;
+  let P = PRESETS[mode] || PRESETS.auto;
 
   const sd = ctx2d(src).getImageData(0, 0, W, H).data;
   const bg = estimateBackground(src);
@@ -840,6 +879,19 @@ export function enhance(src, mode = 'auto') {
   for (let i = 0, j = 0; i < N; i++, j += 4) {
     const r = sd[j] / Math.max(bg[j], 24), g = sd[j + 1] / Math.max(bg[j + 1], 24), b = sd[j + 2] / Math.max(bg[j + 2], 24);
     Y[i] = (0.299 * r + 0.587 * g + 0.114 * b) * 255;
+  }
+
+  // Avto rejimdə: sənəd demək olar rəngsizdirsə (qara-ağ çap, surət) — daha güclü kontrast,
+  // CamScanner-in qara-ağ sənədlərdəki kimi tünd və kəskin mətn. Rəngli sənədlərdə rənglər qorunur.
+  if (mode === 'auto') {
+    let ink = 0, colored = 0;
+    for (let i = 0, j = 0; i < N; i += 7, j += 28) {
+      if (Y[i] > 190) continue;                              // kağız
+      ink++;
+      const r = sd[j] / Math.max(bg[j], 24), g = sd[j + 1] / Math.max(bg[j + 1], 24), b = sd[j + 2] / Math.max(bg[j + 2], 24);
+      if ((Math.max(r, g, b) - Math.min(r, g, b)) * 255 > 45) colored++;
+    }
+    if (ink > 50 && colored / ink < 0.04) P = PRESETS.autoGray;
   }
 
   // 2) Avtomatik səviyyələr: ən tünd mürəkkəb -> qara, kağız -> ağ
@@ -989,7 +1041,8 @@ export function straightenText(src) {
   // Ağlabatanlıq: çox kiçikdirsə dəyişmə, çox böyükdürsə (səhv) tətbiq etmə
   let maxAbs = 0;
   for (const f of shift) for (const v of f) maxAbs = Math.max(maxAbs, Math.abs(v));
-  if (maxAbs < 3 || maxAbs > h * 0.08) return { canvas: src, applied: false, maxAbs };
+  // Düz sənəddə (sütunlardakı mətnin hündürlük fərqləri) yalançı əyilmə tapılmasın: yalnız həqiqi əyilmə
+  if (maxAbs < Math.max(4, h * 0.012) || maxAbs > h * 0.15) return { canvas: src, applied: false, maxAbs };
 
   // Tam ölçüdə yenidən yığ: out(x,y) = src(x, y + dy(x,y))
   const sd = ctx2d(src).getImageData(0, 0, W, H).data;
