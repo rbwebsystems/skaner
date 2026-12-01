@@ -12,17 +12,22 @@ async function fetchWithProgress(url, onProgress) {
   if (!r.ok) throw new Error('Model yüklənmədi (' + r.status + ')');
   const total = +r.headers.get('content-length') || 0;
   if (!r.body || !total) return new Uint8Array(await r.arrayBuffer());
+  // Diqqət: server gzip ilə göndərəndə content-length sıxılmış ölçüdür,
+  // gələn (açılmış) məlumat ondan böyük ola bilər — ona görə hissələri yığırıq.
   const reader = r.body.getReader();
-  const buf = new Uint8Array(total);
+  const chunks = [];
   let got = 0, last = -1;
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
-    buf.set(value, got);
+    chunks.push(value);
     got += value.length;
-    const pct = Math.floor(got * 100 / total);
+    const pct = Math.min(99, Math.floor(got * 100 / total));
     if (pct !== last) { last = pct; onProgress(pct); }
   }
+  const buf = new Uint8Array(got);
+  let off = 0;
+  for (const c of chunks) { buf.set(c, off); off += c.length; }
   return buf;
 }
 
