@@ -95,6 +95,8 @@ const video = $('video'), overlay = $('overlay');
 $('btnCamera').onclick = () => openCamera();
 
 async function openCamera() {
+  // Bu cihazda brauzer kamerası aşağı keyfiyyətlidirsə — birbaşa telefonun öz kamerası (tam keyfiyyət)
+  if (localStorage.getItem('camMode') === 'native') { $('nativeCam').click(); return; }
   if (!navigator.mediaDevices?.getUserMedia) {
     // Təhlükəsiz bağlantı (HTTPS) yoxdursa — sistem kamerası
     $('nativeCam').click();
@@ -115,7 +117,7 @@ async function startStream() {
   try {
     stream = await navigator.mediaDevices.getUserMedia({
       audio: false,
-      video: { facingMode: { ideal: 'environment' }, width: { ideal: 3840 }, height: { ideal: 2160 } },
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 4096 }, height: { ideal: 3072 } },
     });
   } catch (e) {
     console.warn(e);
@@ -132,9 +134,44 @@ async function startStream() {
   if (caps.focusMode?.includes?.('continuous')) {
     track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
   }
+  await maximizeResolution();
   startDetect();
   return true;
 }
+
+// Kameranın verə biləcəyi ən yüksək keyfiyyəti tap və çəkiliş üsulunu seç:
+//   photo  — ImageCapture ilə tam keyfiyyətli foto (Android Chrome)
+//   video  — yüksək ölçülü video kadrı (≥ 4.5 MP)
+//   native — brauzer kamerası zəifdir: telefonun öz kamerası açılır
+let camInfo = null;
+async function maximizeResolution() {
+  const caps = track.getCapabilities?.() || {};
+  if (caps.width?.max && caps.height?.max) {
+    try { await track.applyConstraints({ width: { ideal: caps.width.max }, height: { ideal: caps.height.max } }); } catch {}
+    await new Promise(r => setTimeout(r, 250));
+  }
+  const st = track.getSettings?.() || {};
+  const vw = st.width || video.videoWidth, vh = st.height || video.videoHeight;
+  const videoMP = vw * vh / 1e6;
+  let ic = null, photoMP = 0;
+  if ('ImageCapture' in window) {
+    try {
+      ic = new ImageCapture(track);
+      const pc = await ic.getPhotoCapabilities();
+      photoMP = (pc.imageWidth?.max || 0) * (pc.imageHeight?.max || 0) / 1e6;
+    } catch { ic = null; }
+  }
+  let mode = 'video';
+  if (ic && photoMP > videoMP * 1.3) mode = 'photo';
+  else if (videoMP < 4.5) mode = 'native';
+  camInfo = { mode, videoMP, photoMP, ic };
+  const mp = (mode === 'photo' ? photoMP : videoMP).toFixed(1);
+  if (mode === 'native') {
+    $('camHint').textContent = 'Çəkəndə telefonun öz kamerası açılacaq (HD)';
+  } else toast(`Kamera keyfiyyəti: ${mp} MP`, 1600);
+}
+
+const withTimeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), ms))]);
 
 function stopStream() {
   stopDetect();
@@ -215,6 +252,7 @@ function onDetect(r) {
   if (r.error) { detector = false; return; }
   const hint = $('camHint');
   const now = performance.now();
+  if (camInfo?.mode === 'native') { if (r.found) { lastFound = now; targetQuad = r.quad; } return; }
   if (r.found) {
     lastFound = now;
     // Ölü zona + hamarlama: kiçik dəyişikliklərdə çərçivə yerində qalsın, böyük hərəkətdə dərhal getsin
@@ -308,18 +346,47 @@ $('camTorch').onclick = async () => {
 
 $('camShot').onclick = async () => {
   if (!track || video.readyState < 2) return;
+  // Brauzer kamerası zəifdir: telefonun öz kamerasını aç (düymə basılışı daxilində olmalıdır)
+  if (camInfo?.mode === 'native') {
+    localStorage.setItem('camMode', 'native');
+    stopStream();
+    show('home');
+    $('nativeCam').click();
+    toast('Bundan sonra kamera düyməsi telefonun öz kamerasını açacaq (tam keyfiyyət)', 3500);
+    return;
+  }
   const stage = video.parentElement;
   stage.classList.remove('flash'); void stage.offsetWidth; stage.classList.add('flash');
   navigator.vibrate?.(30);
 
-  // Kadrı dərhal video axınından götür (takePhoto bir çox Android-də görüntünü dondurur).
-  // Ən yüksək keyfiyyət üçün "HD" düyməsi telefonun öz kamerasını açır.
+  // Kəsmə ekranı dərhal video kadrı ilə açılır (ilişmə olmasın)
+  const vw = video.videoWidth, vh = video.videoHeight;
   const canvas = canvasFromSource(video);
-  // Canlı görüntüdə tapılmış çərçivəni çəkilmiş şəklə köçür
-  const k = canvas.width / video.videoWidth;
+  const k = canvas.width / vw;
   const prior = targetQuad ? targetQuad.map(p => ({ x: p.x * k, y: p.y * k })) : null;
   stopDetect();
   openCrop(canvas, true, prior);
+
+  // Tam keyfiyyətli foto arxa planda gəlir və kadrı əvəz edir
+  if (camInfo?.mode === 'photo') {
+    const sess = crop;
+    sess.hd = (async () => {
+      const blob = await withTimeout(camInfo.ic.takePhoto(), 6000);
+      let c = await loadToCanvas(blob, 4000);
+      if ((vh > vw) !== (c.height > c.width)) c = rotateCanvas(c, 1);   // bəzi cihazlarda istiqamət fərqli olur
+      if (crop !== sess || sess.rotated) return;
+      const sameAspect = Math.abs(c.width / c.height - sess.src.width / sess.src.height) < 0.02;
+      if (sameAspect) {
+        const kk = c.width / sess.src.width;
+        sess.quad = sess.quad.map(p => ({ x: p.x * kk, y: p.y * kk }));
+      } else {
+        const r = detectDocument(c, true);
+        sess.quad = r.quad; sess.found = r.found;
+      }
+      sess.src = c;
+      if (current === 'crop') layoutCrop();
+    })().catch(e => console.warn('takePhoto:', e));
+  }
 };
 
 // ======================================================= Qalereya / sistem kamerası
@@ -466,6 +533,7 @@ function drawLoupe(x, y, r) {
 }
 
 $('cropRotate').onclick = () => {
+  crop.rotated = true;
   const H = crop.src.height;
   crop.src = rotateCanvas(crop.src, 1);
   const q = crop.quad.map(p => ({ x: H - p.y, y: p.x }));
@@ -483,13 +551,15 @@ $('cropFull').onclick = () => { crop.quad = defaultQuad(crop.src.width, crop.src
 function cancelCrop() {
   const fromCam = crop?.fromCamera;
   crop = null;
-  if (fromCam && stream) { show('camera'); startDetect(); }
+  if (fromCam && stream && camInfo?.mode !== 'photo') { show('camera'); startDetect(); }
+  else if (fromCam && camInfo?.mode === 'photo') openCamera();   // takePhoto-dan sonra axını təzələ
   else { stopStream(); show('home'); }
 }
 $('cropCancel').onclick = cancelCrop;
 
 // ---- AI rejimi (UVDoc): əyilmiş/bükülmüş səhifəni düzəldir
-let aiOn = aiSupported && localStorage.getItem('ai') !== '0';
+// Defolt sönülüdür: yalnız əyilmiş səhifələr (kitab, qatlanmış kağız) üçün lazımdır
+let aiOn = aiSupported && localStorage.getItem('ai') === '1';
 function renderAiBtn() {
   $('cropAi').classList.toggle('on', aiOn);
   $('cropAi').hidden = !aiSupported;
@@ -541,6 +611,7 @@ async function runAi(src, quad, found) {
 }
 
 $('cropNext').onclick = async () => {
+  if (crop.hd) { busy(true, 'HD foto hazırlanır…'); await crop.hd; }
   busy(true, aiOn ? 'AI sənədi düzəldir…' : '');
   await nextFrame();
   try {
@@ -647,7 +718,7 @@ async function saveFilter(thenCamera) {
   crop = null;
   renderPages();
   if (thenCamera) {
-    if (stream && track?.readyState === 'live') { show('camera'); startDetect(); }
+    if (stream && track?.readyState === 'live' && camInfo?.mode !== 'photo') { show('camera'); startDetect(); }
     else openCamera();
   } else {
     stopStream();
@@ -814,4 +885,4 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') {
 }
 
 // Test üçün
-window.__scanner = { liveQuad: () => drawnQuad, openCrop, enhance, detectDocument, warp, generatePdf, get pages() { return pages; } };
+window.__scanner = { liveQuad: () => drawnQuad, crop: () => crop, camInfo: () => camInfo, openCrop, enhance, detectDocument, warp, generatePdf, get pages() { return pages; } };
