@@ -296,8 +296,11 @@ $('camShot').onclick = async () => {
   // Kadrı dərhal video axınından götür (takePhoto bir çox Android-də görüntünü dondurur).
   // Ən yüksək keyfiyyət üçün "HD" düyməsi telefonun öz kamerasını açır.
   const canvas = canvasFromSource(video);
+  // Canlı görüntüdə tapılmış çərçivəni çəkilmiş şəklə köçür
+  const k = canvas.width / video.videoWidth;
+  const prior = targetQuad ? targetQuad.map(p => ({ x: p.x * k, y: p.y * k })) : null;
   stopDetect();
-  openCrop(canvas, true);
+  openCrop(canvas, true, prior);
 };
 
 // ======================================================= Qalereya / sistem kamerası
@@ -345,8 +348,9 @@ $('fileInput').onchange = async (e) => {
 let crop = null; // { src, quad, fromCamera, scale }
 const cropCanvas = $('cropCanvas'), cropSvg = $('cropSvg'), loupe = $('loupe');
 
-function openCrop(src, fromCamera) {
-  crop = { src, quad: detectDocument(src, true).quad, fromCamera, scale: 1 };
+function openCrop(src, fromCamera, prior = null) {
+  const r = detectDocument(src, true);
+  crop = { src, quad: r.found || !prior ? r.quad : prior, fromCamera, scale: 1 };
   show('crop');
   requestAnimationFrame(layoutCrop);
 }

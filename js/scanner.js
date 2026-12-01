@@ -206,59 +206,161 @@ function edgeMap(d, w, h) {
   let acc = 0, p90 = mmax;
   for (let b = 0; b < bins; b++) { acc += hist[b]; if (acc >= N * 0.9) { p90 = b / k; break; } }
   const thr = Math.min(70, Math.max(12, p90 * 0.5));
-  return { w, h, mag, gx, gy, thr, L, P };
+  return { w, h, mag, gx, gy, thr, L, P, d };
 }
 
 // ---- Bir dördbucaqlının "kənar dəstəyi": tərəflər boyunca uyğun istiqamətli güclü kənar varmı?
-function scoreQuad(q, E) {
+function sideScore(a, b, E) {
   const { w, h, mag, gx, gy, thr, L, P } = E;
   const off = Math.max(3, Math.round(Math.max(w, h) / 100));
-  const sides = [], pols = [];
-  for (let s = 0; s < 4; s++) {
-    const a = q[s], b = q[(s + 1) % 4];
-    const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy);
-    if (len < 8) return 0;
-    const nx = -dy / len, ny = dx / len;          // saat əqrəbi sırasında içəriyə baxır
-    const n = Math.max(10, Math.min(120, Math.round(len / 2)));
-    let hit = 0, cnt = 0, pol = 0;
-    for (let t = 0; t < n; t++) {
-      const f = 0.06 + 0.88 * (t + 0.5) / n;      // künclərin yaxınlığını atla
-      const px = a.x + dx * f, py = a.y + dy * f;
-      // Şəkil kənarında (sənəd kadrdan kənara çıxır) — qismən xal
-      if (px < 2 || py < 2 || px > w - 3 || py > h - 3) { hit += 0.35; cnt++; continue; }
-      let best = 0;
-      for (let o = -2; o <= 2; o++) {
-        const xi = Math.round(px + nx * o), yi = Math.round(py + ny * o);
-        if (xi < 1 || yi < 1 || xi >= w - 1 || yi >= h - 1) continue;
-        const i = yi * w + xi, m = mag[i];
-        if (m < thr) continue;
-        const al = Math.abs(gx[i] * nx + gy[i] * ny) / (m || 1);   // istiqamət uyğunluğu
-        if (al > 0.8) { const v = Math.min(1, m / (thr * 1.2)) * al; if (v > best) best = v; }
-      }
-      // Pillə testi: əsl kənarda iki tərəf fərqlənir, nazik xətdə (cədvəl, alt xətt) isə yox
-      const x1 = Math.round(px + nx * off), y1 = Math.round(py + ny * off);
-      const x2 = Math.round(px - nx * off), y2 = Math.round(py - ny * off);
-      if (x1 >= 0 && y1 >= 0 && x1 < w && y1 < h && x2 >= 0 && y2 >= 0 && x2 < w && y2 < h) {
-        const i1 = y1 * w + x1, i2 = y2 * w + x2;
-        const dL = L[i1] - L[i2];
-        pol += dL;
-        if (best > 0) best *= Math.min(1, Math.max(Math.abs(dL), Math.abs(P[i1] - P[i2])) / 10);
-      }
-      hit += best; cnt++;
+  const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy);
+  if (len < 8) return { sc: 0, pol: 0 };
+  const nx = -dy / len, ny = dx / len;          // saat əqrəbi sırasında içəriyə baxır
+  const n = Math.max(10, Math.min(120, Math.round(len / 2)));
+  let hit = 0, cnt = 0, pol = 0;
+  for (let t = 0; t < n; t++) {
+    const f = 0.06 + 0.88 * (t + 0.5) / n;      // künclərin yaxınlığını atla
+    const px = a.x + dx * f, py = a.y + dy * f;
+    // Şəkil kənarında (sənəd kadrdan kənara çıxır) — qismən xal
+    if (px < 2 || py < 2 || px > w - 3 || py > h - 3) { hit += 0.35; cnt++; continue; }
+    let best = 0;
+    for (let o = -2; o <= 2; o++) {
+      const xi = Math.round(px + nx * o), yi = Math.round(py + ny * o);
+      if (xi < 1 || yi < 1 || xi >= w - 1 || yi >= h - 1) continue;
+      const i = yi * w + xi, m = mag[i];
+      if (m < thr) continue;
+      const al = Math.abs(gx[i] * nx + gy[i] * ny) / (m || 1);   // istiqamət uyğunluğu
+      if (al > 0.8) { const v = Math.min(1, m / (thr * 1.2)) * al; if (v > best) best = v; }
     }
-    sides.push(hit / cnt);
-    pols.push(pol / cnt);
+    // Pillə testi: əsl kənarda iki tərəf fərqlənir, nazik xətdə (cədvəl, alt xətt) isə yox
+    const x1 = Math.round(px + nx * off), y1 = Math.round(py + ny * off);
+    const x2 = Math.round(px - nx * off), y2 = Math.round(py - ny * off);
+    if (x1 >= 0 && y1 >= 0 && x1 < w && y1 < h && x2 >= 0 && y2 >= 0 && x2 < w && y2 < h) {
+      const i1 = y1 * w + x1, i2 = y2 * w + x2;
+      const dL = L[i1] - L[i2];
+      pol += dL;
+      if (best > 0) best *= Math.min(1, Math.max(Math.abs(dL), Math.abs(P[i1] - P[i2])) / 10);
+    }
+    hit += best; cnt++;
+  }
+  return { sc: hit / cnt, pol: pol / cnt };
+}
+
+function scoreQuad(q, E, usePol = true) {
+  const sides = [];
+  for (let s = 0; s < 4; s++) {
+    const r = sideScore(q[s], q[(s + 1) % 4], E);
+    if (!r.sc && Math.hypot(q[s].x - q[(s + 1) % 4].x, q[s].y - q[(s + 1) % 4].y) < 8) return 0;
+    sides.push(r);
   }
   // Qütblülük: sənədin bütün tərəflərində içəri xaricdən eyni istiqamətdə fərqlənməlidir
-  const major = Math.sign(pols.reduce((x, y) => x + y, 0));
+  const major = Math.sign(sides.reduce((x, r) => x + r.pol, 0));
   let sum = 0, minSide = 1;
-  for (let s = 0; s < 4; s++) {
-    let sc = sides[s];
-    if (major && Math.abs(pols[s]) > 3 && Math.sign(pols[s]) !== major) sc *= 0.4;
+  for (const r of sides) {
+    let sc = r.sc;
+    if (usePol && major && Math.abs(r.pol) > 3 && Math.sign(r.pol) !== major) sc *= 0.4;
     sum += sc;
     if (sc < minSide) minSide = sc;
   }
   return 0.55 * (sum / 4) + 0.45 * minSide;
+}
+
+// Bir tərəfin xaricindəki orta rəng (masa/fon) — off*2 məsafədə
+function outsideColor(a, b, E) {
+  const { w, h, d } = E;
+  const off = 2 * Math.max(3, Math.round(Math.max(w, h) / 100));
+  const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy) || 1;
+  const nx = dy / len, ny = -dx / len;            // xaricə baxır
+  let r = 0, g = 0, bl = 0, n = 0;
+  for (let t = 0.15; t <= 0.851; t += 0.05) {
+    const x = Math.round(a.x + dx * t + nx * off), y = Math.round(a.y + dy * t + ny * off);
+    if (x < 0 || y < 0 || x >= w || y >= h) continue;
+    const j = (y * w + x) * 4;
+    r += d[j]; g += d[j + 1]; bl += d[j + 2]; n++;
+  }
+  return n >= 4 ? [r / n, g / n, bl / n] : null;
+}
+
+// Daxili uyğunluq: hər tərəfin içəri zolağının rəngi sənədin ortasındakı kağız rənginə
+// bənzəməlidir. 3+ tərəf fərqlidirsə, bu çox güman ki, kağızı da içinə alan böyük obyektdir
+// (kitab, qovluq, dəftər) — cəzalandır.
+function interiorFactor(q, E) {
+  const { w, h, d } = E;
+  const at = (u, v) => {                       // dördbucaqlı daxilində bilinear nöqtə
+    const top = { x: q[0].x + (q[1].x - q[0].x) * u, y: q[0].y + (q[1].y - q[0].y) * u };
+    const bot = { x: q[3].x + (q[2].x - q[3].x) * u, y: q[3].y + (q[2].y - q[3].y) * u };
+    const x = Math.round(top.x + (bot.x - top.x) * v), y = Math.round(top.y + (bot.y - top.y) * v);
+    if (x < 0 || y < 0 || x >= w || y >= h) return null;
+    const j = (y * w + x) * 4;
+    return [d[j], d[j + 1], d[j + 2]];
+  };
+  const med = arr => { const s = arr.slice().sort((x, y) => x - y); return s[s.length >> 1]; };
+  const cs = [];
+  for (let u = 0.3; u <= 0.701; u += 0.1) for (let v = 0.3; v <= 0.701; v += 0.1) { const c = at(u, v); if (c) cs.push(c); }
+  if (cs.length < 5) return 1;
+  const center = [0, 1, 2].map(i => med(cs.map(c => c[i])));
+  const ring = 0.04;
+  const sides = [
+    t => at(t, ring), t => at(1 - ring, t), t => at(t, 1 - ring), t => at(ring, t),
+  ];
+  let bad = 0;
+  for (const f of sides) {
+    const cc = [];
+    for (let t = 0.2; t <= 0.801; t += 0.05) { const c = f(t); if (c) cc.push(c); }
+    if (cc.length < 4) continue;
+    const m = [0, 1, 2].map(i => med(cc.map(c => c[i])));
+    if (Math.hypot(m[0] - center[0], m[1] - center[1], m[2] - center[2]) > 35) bad++;
+  }
+  return bad >= 3 ? 0.6 : 1;
+}
+
+function lineThrough(p1, p2) {
+  const dx = p2.x - p1.x, dy = p2.y - p1.y, len = Math.hypot(dx, dy) || 1;
+  const c = -dy / len, s = dx / len;
+  return { c, s, r: c * p1.x + s * p1.y };
+}
+
+// Genişləndirmə: tərəfdən kənarda paralel güclü xətt varsa və onun xarici tərəfi
+// digər tərəflərin xarici tərəfinə (masaya) bənzəyirsə — sənəd oraya qədər uzanır
+// (məs. tünd başlıq zolağı, kənara yaxın cədvəl xətti).
+function expandQuad(q, lines, E) {
+  const { w, h } = E;
+  const cx = q.reduce((t, p) => t + p.x, 0) / 4, cy = q.reduce((t, p) => t + p.y, 0) / 4;
+  for (let s = 0; s < 4; s++) {
+    const a = q[s], b = q[(s + 1) % 4];
+    const refs = [];
+    for (let k = 1; k < 4; k++) {
+      const o = outsideColor(q[(s + k) % 4], q[(s + k + 1) % 4], E);
+      if (o) refs.push(o);
+    }
+    if (!refs.length) continue;
+    const ref = [0, 1, 2].map(i => refs.reduce((t, o) => t + o[i], 0) / refs.length);
+    const sdx = b.x - a.x, sdy = b.y - a.y, slen = Math.hypot(sdx, sdy);
+    const prev = lineThrough(q[(s + 3) % 4], a), next = lineThrough(b, q[(s + 2) % 4]);
+    const d0 = Math.hypot((a.x + b.x) / 2 - cx, (a.y + b.y) / 2 - cy);
+    let best = null, bestD = d0 + 2;
+    for (const l of lines) {
+      // paralellik: xəttin istiqaməti (s, -c)
+      const cross = Math.abs((sdx * -l.c - sdy * l.s) / slen);
+      if (cross > 0.14) continue;
+      const na = intersect(l, prev), nb = intersect(l, next);
+      if (!na || !nb) continue;
+      const dn = Math.hypot((na.x + nb.x) / 2 - cx, (na.y + nb.y) / 2 - cy);
+      if (dn <= bestD || dn - d0 > 0.2 * Math.max(w, h)) continue;
+      const nq = q.slice(); nq[s] = na; nq[(s + 1) % 4] = nb;
+      if (!quadOK(nq, w, h)) continue;
+      const sc = sideScore(na, nb, E).sc;
+      if (sc < 0.6) continue;
+      const o = outsideColor(na, nb, E);
+      if (!o) continue;
+      const dist = Math.hypot(o[0] - ref[0], o[1] - ref[1], o[2] - ref[2]);
+      const din = outsideColor(a, b, E);                 // köhnə tərəfin xarici = yeni zolaq
+      const distIn = din ? Math.hypot(din[0] - ref[0], din[1] - ref[1], din[2] - ref[2]) : 0;
+      if (dist < 45 && distIn > dist + 25) { best = nq; bestD = dn; }
+    }
+    if (best) q = best;
+  }
+  return q;
 }
 
 function quadOK(q, w, h) {
@@ -397,7 +499,7 @@ function regionQuad(d, w, h) {
 
 // ---- Küncləri kənarlara yapışdır (koordinat-enişi)
 function refine(q, E, steps) {
-  let best = q.map(p => ({ ...p })), bs = scoreQuad(best, E);
+  let best = q.map(p => ({ ...p })), bs = scoreQuad(best, E, false);
   for (const st of steps) {
     for (let iter = 0; iter < 4; iter++) {
       let improved = false;
@@ -409,7 +511,7 @@ function refine(q, E, steps) {
           const t = best.slice();
           t[c] = { x: base.x + dx * st, y: base.y + dy * st };
           if (!isConvex(t)) continue;
-          const s = scoreQuad(t, E);
+          const s = scoreQuad(t, E, false);
           if (s > bs + 1e-4) { bs = s; cand = t; }
         }
         if (cand) { best = cand; improved = true; }
@@ -446,11 +548,12 @@ export function detectCore(d, w, h, W, H) {
   let best = null, bestS = 0;
   for (const q of cands) {
     const qs = clampQuad(q, w - 1, h - 1);
-    const s = scoreQuad(qs, E) * (0.7 + 0.3 * Math.sqrt(quadArea(qs) / (w * h)));
+    const s = scoreQuad(qs, E) * (0.7 + 0.3 * Math.sqrt(quadArea(qs) / (w * h))) * interiorFactor(qs, E);
     if (s > bestS) { bestS = s; best = qs; }
   }
   if (!best || bestS < 0.3) return { quad: defaultQuad(W, H), found: false, score: bestS };
 
+  best = expandQuad(best, lines, E);
   best = refine(best, E, [2, 1]);
   const k = W / w;
   return { quad: clampQuad(best.map(p => ({ x: p.x * k, y: p.y * k })), W, H), found: true, score: bestS };
@@ -552,25 +655,99 @@ function rankFilter(arr, w, h, r, op) {
   return out;
 }
 
-// Kağızın işıqlanmasını (fonu) qiymətləndirir: mətni silir, yalnız kölgə/ləkə qalır.
+// Kağızın işıqlanmasını (fonu) qiymətləndirir: mətni silir, kölgə/ləkə qalır.
+// Böyük tünd sahələr (şəkil, loqo, tünd başlıq, kənarda qalan masa) kağız sayılmır —
+// onların yerinə ətrafdakı kağızın rəngi qoyulur ki, "neqativ" kimi ağarmasınlar.
 function estimateBackground(src) {
   const W = src.width, H = src.height;
   const S = 200 / Math.max(W, H);
   const w = Math.max(4, Math.round(W * S)), h = Math.max(4, Math.round(H * S));
+  const N = w * h;
   const small = makeCanvas(w, h);
   const sg = ctx2d(small);
   sg.imageSmoothingQuality = 'high';
   sg.drawImage(src, 0, 0, w, h);
   const id = sg.getImageData(0, 0, w, h);
   const d = id.data;
-  for (let ch = 0; ch < 3; ch++) {
-    const a = new Float32Array(w * h);
-    for (let i = 0; i < w * h; i++) a[i] = d[i * 4 + ch];
-    // Closing: dilation mətni silir, erosion isə ləkə/kölgə kənarlarını geri qaytarır
+
+  // 1) Closing (dilation + erosion): mətni silir, kölgə və ləkə kənarlarını dəqiq izləyir
+  const C = [0, 1, 2].map(ch => {
+    const a = new Float32Array(N);
+    for (let i = 0; i < N; i++) a[i] = d[i * 4 + ch];
     let m = rankFilter(a, w, h, 3, Math.max);
     m = rankFilter(m, w, h, 3, Math.min);
-    m = boxBlurGray(m, w, h, 1);         // yüngül hamarlama
-    for (let i = 0; i < w * h; i++) d[i * 4 + ch] = m[i];
+    return boxBlurGray(m, w, h, 1);
+  });
+  const lum = (arr, i) => 0.299 * arr[0][i] + 0.587 * arr[1][i] + 0.114 * arr[2][i];
+
+  // 2) Blok şəbəkəsi: hər blokda ən işıqlı yarının orta rəngi = o yerdə kağızın rəngi
+  const cell = 6;
+  const gw = Math.ceil(w / cell), gh = Math.ceil(h / cell), GN = gw * gh;
+  const G = [new Float32Array(GN), new Float32Array(GN), new Float32Array(GN)];
+  const GL = new Float32Array(GN);
+  for (let by = 0; by < gh; by++) for (let bx = 0; bx < gw; bx++) {
+    const px = [];
+    for (let y = by * cell; y < Math.min(h, by * cell + cell); y++)
+      for (let x = bx * cell; x < Math.min(w, bx * cell + cell); x++) px.push(y * w + x);
+    px.sort((i, j) => lum(C, j) - lum(C, i));
+    const top = px.slice(0, Math.max(1, px.length >> 1));
+    const k = by * gw + bx;
+    for (let ch = 0; ch < 3; ch++) G[ch][k] = top.reduce((sum, i) => sum + C[ch][i], 0) / top.length;
+    GL[k] = 0.299 * G[0][k] + 0.587 * G[1][k] + 0.114 * G[2][k];
+  }
+
+  // 3) Kağız olmayan blokları tap: qonşularından (və ümumi kağız səviyyəsindən) xeyli tünd
+  const sortedL = Array.from(GL).sort((x, y) => x - y);
+  const paper = sortedL[Math.floor(sortedL.length * 0.9)];
+  const valid = new Uint8Array(GN);
+  for (let by = 0; by < gh; by++) for (let bx = 0; bx < gw; bx++) {
+    const nb = [];
+    for (let y = Math.max(0, by - 3); y <= Math.min(gh - 1, by + 3); y++)
+      for (let x = Math.max(0, bx - 3); x <= Math.min(gw - 1, bx + 3); x++) nb.push(GL[y * gw + x]);
+    nb.sort((x, y) => x - y);
+    const ref = Math.max(nb[nb.length >> 1], 0.6 * paper);
+    valid[by * gw + bx] = GL[by * gw + bx] >= 0.75 * ref ? 1 : 0;
+  }
+  // 4) Etibarsız blokları ətrafdakı kağızla doldur
+  for (let pass = 0; pass < gw + gh; pass++) {
+    let left = 0;
+    const nv = valid.slice();
+    for (let k = 0; k < GN; k++) {
+      if (valid[k]) continue;
+      const bx = k % gw, by = (k / gw) | 0;
+      let n = 0, r = 0, g = 0, b = 0;
+      for (let y = Math.max(0, by - 1); y <= Math.min(gh - 1, by + 1); y++)
+        for (let x = Math.max(0, bx - 1); x <= Math.min(gw - 1, bx + 1); x++) {
+          const j = y * gw + x;
+          if (!valid[j]) continue;
+          n++; r += G[0][j]; g += G[1][j]; b += G[2][j];
+        }
+      if (n) { G[0][k] = r / n; G[1][k] = g / n; G[2][k] = b / n; nv[k] = 1; } else left++;
+    }
+    valid.set(nv);
+    if (!left) break;
+  }
+  const Gs = G.map(a => boxBlurGray(a, gw, gh, 1));
+
+  // 5) Birləşdir: closing kağız səviyyəsinə yaxındırsa onu (dəqiq kölgə kənarları),
+  //    çox tündsə (böyük tünd obyekt) şəbəkəni götür
+  for (let y = 0; y < h; y++) {
+    const fy = Math.min(gh - 1, Math.max(0, (y + 0.5) / cell - 0.5));
+    const y0 = fy | 0, y1 = Math.min(gh - 1, y0 + 1), ay = fy - y0;
+    for (let x = 0; x < w; x++) {
+      const fx = Math.min(gw - 1, Math.max(0, (x + 0.5) / cell - 0.5));
+      const x0 = fx | 0, x1 = Math.min(gw - 1, x0 + 1), ax = fx - x0;
+      const i = y * w + x;
+      const gv = [0, 0, 0];
+      for (let ch = 0; ch < 3; ch++) {
+        const a = Gs[ch];
+        gv[ch] = (a[y0 * gw + x0] * (1 - ax) + a[y0 * gw + x1] * ax) * (1 - ay) +
+                 (a[y1 * gw + x0] * (1 - ax) + a[y1 * gw + x1] * ax) * ay;
+      }
+      const lg = 0.299 * gv[0] + 0.587 * gv[1] + 0.114 * gv[2];
+      const t = smooth(0.6, 0.85, lum(C, i) / Math.max(lg, 1));
+      for (let ch = 0; ch < 3; ch++) d[i * 4 + ch] = gv[ch] + (C[ch][i] - gv[ch]) * t;
+    }
   }
   sg.putImageData(id, 0, 0);
   const big = makeCanvas(W, H);
@@ -581,8 +758,8 @@ function estimateBackground(src) {
   return bg.getImageData(0, 0, W, H).data;
 }
 
-const clamp = v => (v < 0 ? 0 : v > 255 ? 255 : v);
 const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+const clamp = v => (v < 0 ? 0 : v > 255 ? 255 : v);
 
 export const MODES = [
   { id: 'auto', name: 'Avto' },
@@ -603,7 +780,7 @@ function percentile(arr, p) {
 
 // Rejim parametrləri
 const PRESETS = {
-  auto: { color: true, sat: 1.3, gamma: 1.32, sharp: 0.9, white: [200, 238], inkCap: 105 },
+  auto: { color: true, sat: 1.25, gamma: 1.22, sharp: 0.75, white: [205, 240], inkCap: 100 },
   text: { color: false, gamma: 1.6, sharp: 1.2, white: [185, 225], inkCap: 135 },
   gray: { color: false, gamma: 1.15, sharp: 0.8, white: [215, 245], inkCap: 90 },
   bw: { color: false, gamma: 1.4, sharp: 1.0, white: [185, 225], inkCap: 135, bw: true },
@@ -629,7 +806,7 @@ export function enhance(src, mode = 'auto') {
 
   // 2) Avtomatik səviyyələr: ən tünd mürəkkəb -> qara, kağız -> ağ
   const lo = Math.min(percentile(Y, 0.004), P.inkCap);
-  const hi = Math.max(lo + 60, Math.min(250, percentile(Y, 0.6)) - 6);
+  const hi = Math.max(lo + 60, Math.min(250, percentile(Y, 0.85)) - 6);
   const inv = 1 / (hi - lo);
   const Y1 = new Float32Array(N);
   for (let i = 0; i < N; i++) {
