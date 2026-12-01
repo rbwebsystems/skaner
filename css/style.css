@@ -141,6 +141,9 @@ svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width:
 }
 .tool { display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 12px; min-width: 60px; color: #e5e7eb; }
 .tool.danger { color: #f87171; }
+.tool.ai-toggle { color: #6b7280; }
+.tool.ai-toggle.on { color: var(--brand-2); }
+.tool.ai-toggle.on svg { filter: drop-shadow(0 0 6px rgba(20,184,166,.8)); }
 
 /* ---------- filtr ---------- */
 .preview-stage { flex: 1; position: relative; display: grid; place-items: center; padding: 16px; overflow: hidden; }
@@ -155,6 +158,8 @@ svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width:
   border: 4px solid rgba(255,255,255,.25); border-top-color: var(--brand-2);
   animation: spin .8s linear infinite;
 }
+.busy-box { display: flex; flex-direction: column; align-items: center; gap: 14px; }
+.busy-box p { margin: 0; color: #fff; font-size: 14px; font-weight: 600; text-align: center; max-width: 80vw; text-shadow: 0 1px 4px rgba(0,0,0,.6); }
 @keyframes spin { to { transform: rotate(360deg); } }
 .modes {
   display: flex; gap: 6px; justify-content: safe center; padding: 10px 10px; background: #000;

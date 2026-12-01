@@ -4,6 +4,7 @@ import {
 } from './scanner.js';
 import { buildPdf } from './pdf.js';
 import { store } from './store.js';
+import { aiUnwarp, aiSupported } from './ai.js';
 
 const $ = id => document.getElementById(id);
 const nextFrame = () => new Promise(r => requestAnimationFrame(() => setTimeout(r, 16)));
@@ -23,7 +24,10 @@ function toast(msg, ms = 2400) {
   toast.t = setTimeout(() => t.classList.remove('show'), ms);
 }
 
-function busy(on) { $('busy').classList.toggle('on', on); }
+function busy(on, text = '') {
+  $('busy').classList.toggle('on', on);
+  $('busyText').textContent = on ? text : '';
+}
 
 function show(view) {
   document.querySelectorAll('.view').forEach(v => v.classList.toggle('active', v.id === view));
@@ -350,7 +354,7 @@ const cropCanvas = $('cropCanvas'), cropSvg = $('cropSvg'), loupe = $('loupe');
 
 function openCrop(src, fromCamera, prior = null) {
   const r = detectDocument(src, true);
-  crop = { src, quad: r.found || !prior ? r.quad : prior, fromCamera, scale: 1 };
+  crop = { src, quad: r.found || !prior ? r.quad : prior, found: r.found || !!prior, fromCamera, scale: 1 };
   show('crop');
   requestAnimationFrame(layoutCrop);
 }
@@ -468,11 +472,69 @@ function cancelCrop() {
 }
 $('cropCancel').onclick = cancelCrop;
 
+// ---- AI rejimi (UVDoc): əyilmiş/bükülmüş səhifəni düzəldir
+let aiOn = aiSupported && localStorage.getItem('ai') !== '0';
+function renderAiBtn() {
+  $('cropAi').classList.toggle('on', aiOn);
+  $('cropAi').hidden = !aiSupported;
+}
+$('cropAi').onclick = () => {
+  aiOn = !aiOn;
+  localStorage.setItem('ai', aiOn ? '1' : '0');
+  renderAiBtn();
+  toast(aiOn ? 'AI düzəltmə açıqdır' : 'AI düzəltmə bağlıdır', 1400);
+};
+renderAiBtn();
+
+// Seçilmiş sahəni bir az fonla birlikdə kəs (AI kənarları özü dəqiqləşdirir)
+function cropAround(src, quad, margin = 0.05) {
+  const xs = quad.map(p => p.x), ys = quad.map(p => p.y);
+  const mx = (Math.max(...xs) - Math.min(...xs)) * margin, my = (Math.max(...ys) - Math.min(...ys)) * margin;
+  const x0 = Math.max(0, Math.floor(Math.min(...xs) - mx)), y0 = Math.max(0, Math.floor(Math.min(...ys) - my));
+  const x1 = Math.min(src.width, Math.ceil(Math.max(...xs) + mx)), y1 = Math.min(src.height, Math.ceil(Math.max(...ys) + my));
+  const c = makeCanvas(x1 - x0, y1 - y0);
+  c.getContext('2d').drawImage(src, x0, y0, c.width, c.height, 0, 0, c.width, c.height);
+  return c;
+}
+
+// AI nəticəsini sənədin həqiqi nisbətinə gətir (künclərdən hesablanır)
+function fitAspect(c, quad) {
+  const d = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+  const qw = Math.max(d(quad[0], quad[1]), d(quad[3], quad[2]));
+  const qh = Math.max(d(quad[0], quad[3]), d(quad[1], quad[2]));
+  const long = Math.min(2400, Math.max(c.width, c.height));
+  const w = qw >= qh ? long : Math.round(long * qw / qh);
+  const h = qw >= qh ? Math.round(long * qh / qw) : long;
+  const out = makeCanvas(w, h);
+  const g = out.getContext('2d');
+  g.imageSmoothingQuality = 'high';
+  // Kənarlardan 1% kəs: AI nəticəsində bəzən nazik fon zolağı qalır
+  const tx = c.width * 0.01, ty = c.height * 0.01;
+  g.drawImage(c, tx, ty, c.width - 2 * tx, c.height - 2 * ty, 0, 0, w, h);
+  return out;
+}
+
+async function runAi(src, quad, found) {
+  const input = found ? cropAround(src, quad) : src;
+  const out = await aiUnwarp(input, p => {
+    if (typeof p === 'number') busy(true, `AI modeli yüklənir… ${p}% (yalnız ilk dəfə)`);
+    else if (p === 'init') busy(true, 'AI hazırlanır…');
+    else busy(true, 'AI sənədi düzəldir…');
+  });
+  return found ? fitAspect(out, quad) : out;
+}
+
 $('cropNext').onclick = async () => {
-  busy(true);
+  busy(true, aiOn ? 'AI sənədi düzəldir…' : '');
   await nextFrame();
   try {
-    const w = warp(crop.src, crop.quad);
+    let w = null;
+    if (aiOn) {
+      try { w = await runAi(crop.src, crop.quad, crop.found); }
+      catch (e) { console.warn('AI:', e); toast('AI alınmadı — adi rejim istifadə olundu'); }
+    }
+    if (!w) w = warp(crop.src, crop.quad);
+    busy(true);
     await openFilter({ isNew: true, warped: w, mode: 'auto' });
   } finally { busy(false); }
 };
