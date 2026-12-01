@@ -11,7 +11,7 @@ const nextFrame = () => new Promise(r => requestAnimationFrame(() => setTimeout(
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
 
 // ======================================================= Ümumi vəziyyət
-let pages = [];               // { id, order, warped: Blob, processed: Blob, mode, w, h }
+let pages = [];               // açıq sənədin səhifələri (sıralı)
 const thumbs = new Map();     // id -> objectURL
 let current = 'home';
 let ignorePop = false;
@@ -58,45 +58,162 @@ window.addEventListener('popstate', () => {
     if (current !== 'home') history.pushState({ inner: 1 }, '');
     return;
   }
-  if (sorting) { setSorting(false); return; }
+  if (sorting) { setSorting(false); history.pushState({ inner: 1 }, ''); return; }
+  if (current === 'doc') { goHome(); return; }
   if (current === 'camera') closeCamera();
   else if (current === 'crop') cancelCrop();
   else if (current === 'filter') filterBack();
 });
 
-// ======================================================= Səhifələr
-async function loadPages() {
+// ======================================================= Sənədlər və səhifələr
+// docs: { id, name, created, updated }   pages: { id, docId, order, warped, processed, mode, adj, w, h }
+let docs = [], allPages = [];
+let currentDoc = null;        // açıq sənəd (null = yeni skan yeni sənəd yaradacaq)
+
+const fmtDate = t => {
+  const d = new Date(t), z = n => String(n).padStart(2, '0');
+  return `${z(d.getDate())}.${z(d.getMonth() + 1)}.${d.getFullYear()} ${z(d.getHours())}:${z(d.getMinutes())}`;
+};
+const pagesOf = id => allPages.filter(p => p.docId === id).sort((a, b) => a.order - b.order);
+
+async function loadAll() {
   try {
-    pages = (await store.all()).sort((a, b) => a.order - b.order);
+    [docs, allPages] = await Promise.all([store.docs(), store.all()]);
   } catch (e) {
     console.warn(e);
-    pages = [];
+    docs = []; allPages = [];
   }
+  // Köhnə versiyadan qalan sənədsiz səhifələri bir sənədə yığ
+  const orphans = allPages.filter(p => !p.docId || !docs.some(d => d.id === p.docId));
+  if (orphans.length) {
+    let t = Math.max(...orphans.map(p => p.order || 0));
+    if (!(t > 1e12)) t = Date.now();   // order vaxt deyilsə
+    const d = { id: uid(), name: 'Əvvəlki skanlar', created: t, updated: t };
+    docs.push(d);
+    await store.putDoc(d);
+    for (const p of orphans) { p.docId = d.id; await store.put(p); }
+  }
+  renderDocs();
+}
+
+function thumbOf(p) {
+  if (!thumbs.has(p.id)) thumbs.set(p.id, URL.createObjectURL(p.processed));
+  return thumbs.get(p.id);
+}
+
+// ---- Ana ekran: sənədlər siyahısı (şəbəkə / sətir)
+let viewMode = localStorage.getItem('view') || 'grid';
+function renderDocs() {
+  const box = $('docs');
+  box.className = 'docs ' + viewMode;
+  // ikon keçiləcək görünüşü göstərir (SVG-də "hidden" işləmir — display istifadə olunur)
+  $('icoGrid').style.display = viewMode === 'list' ? '' : 'none';
+  $('icoList').style.display = viewMode === 'grid' ? '' : 'none';
+  box.innerHTML = '';
+  const list = docs.slice().sort((a, b) => b.updated - a.updated);
+  for (const d of list) {
+    const ps = pagesOf(d.id);
+    const el = document.createElement('button');
+    el.className = 'doc-card';
+    el.innerHTML = `<span class="thumb">${ps[0] ? `<img alt="" src="${thumbOf(ps[0])}">` : ''}<span class="badge">${ps.length}</span></span>
+      <span class="meta"><div class="name"></div><div class="sub">${fmtDate(d.updated)} · ${ps.length} səhifə</div></span>
+      <svg class="chev" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg>`;
+    el.querySelector('.name').textContent = d.name;
+    el.onclick = () => openDoc(d);
+    box.appendChild(el);
+  }
+  $('empty').style.display = docs.length ? 'none' : '';
+}
+$('btnView').onclick = () => {
+  viewMode = viewMode === 'grid' ? 'list' : 'grid';
+  localStorage.setItem('view', viewMode);
+  renderDocs();
+};
+
+function openDoc(d) {
+  currentDoc = d;
+  pages = pagesOf(d.id);
+  $('docName').textContent = d.name;
   renderPages();
+  show('doc');
+}
+
+function goHome() {
+  if (sorting) setSorting(false);
+  currentDoc = null;
+  pages = [];
+  renderDocs();
+  show('home');
+}
+$('docBack').onclick = goHome;
+
+// Açıq sənəd yoxdursa (yeni skan) — ilk səhifə saxlananda yaradılır
+async function ensureDoc(name) {
+  if (currentDoc) return currentDoc;
+  const t = Date.now();
+  currentDoc = { id: uid(), name: name || defaultName(), created: t, updated: t };
+  docs.push(currentDoc);
+  await store.putDoc(currentDoc);
+  pages = [];
+  return currentDoc;
+}
+async function touchDoc() {
+  if (!currentDoc) return;
+  currentDoc.updated = Date.now();
+  await store.putDoc(currentDoc);
+}
+// Skan bitəndən sonra hara qayıdılsın
+function showDocOrHome() {
+  if (currentDoc && pagesOf(currentDoc.id).length) openDoc(currentDoc); else goHome();
+}
+
+$('docTitle').onclick = async () => {
+  const name = prompt('Sənədin adı', currentDoc.name);
+  if (!name || !name.trim()) return;
+  currentDoc.name = name.trim();
+  $('docName').textContent = currentDoc.name;
+  await touchDoc();
+};
+
+async function deleteDoc(d) {
+  for (const p of pagesOf(d.id)) {
+    await store.del(p.id);
+    if (thumbs.has(p.id)) { URL.revokeObjectURL(thumbs.get(p.id)); thumbs.delete(p.id); }
+  }
+  allPages = allPages.filter(p => p.docId !== d.id);
+  docs = docs.filter(x => x !== d);
+  await store.delDoc(d.id);
 }
 
 function renderPages() {
   const box = $('pages');
   box.innerHTML = '';
-  const alive = new Set();
   pages.forEach((p, i) => {
-    alive.add(p.id);
-    if (!thumbs.has(p.id)) thumbs.set(p.id, URL.createObjectURL(p.processed));
     const el = document.createElement('button');
     el.className = 'page';
     el.dataset.id = p.id;
-    el.innerHTML = `<img alt="" src="${thumbs.get(p.id)}" draggable="false"><span class="num">${i + 1}</span>`;
+    el.innerHTML = `<img alt="" src="${thumbOf(p)}" draggable="false"><span class="num">${i + 1}</span>`;
     el.onclick = () => { if (!sorting) editPage(p); };
     box.appendChild(el);
   });
-  for (const [id, url] of thumbs) if (!alive.has(id)) { URL.revokeObjectURL(url); thumbs.delete(id); }
-  $('empty').style.display = pages.length ? 'none' : '';
   $('btnPdf').disabled = !pages.length;
-  $('btnClear').hidden = !pages.length || sorting;
+  $('btnClear').hidden = sorting;
   $('btnSort').hidden = pages.length < 2 || sorting;
   if (sorting && pages.length < 2) setSorting(false);
   $('camCount').textContent = pages.length;
 }
+
+function setThumb(p) {
+  if (thumbs.has(p.id)) URL.revokeObjectURL(thumbs.get(p.id));
+  thumbs.set(p.id, URL.createObjectURL(p.processed));
+}
+
+$('btnClear').onclick = async () => {
+  if (!confirm(`"${currentDoc.name}" sənədi (${pages.length} səhifə) silinsin?`)) return;
+  await deleteDoc(currentDoc);
+  goHome();
+  toast('Sənəd silindi');
+};
 
 // ---- Sürüşdürərək sıralama
 let sorting = false, sortDrag = null;
@@ -105,7 +222,7 @@ function setSorting(on) {
   $('pages').classList.toggle('sorting', on);
   $('sortBar').hidden = !on;
   $('btnSort').hidden = on || pages.length < 2;
-  $('btnClear').hidden = on || !pages.length;
+  $('btnClear').hidden = on;
 }
 $('btnSort').onclick = () => setSorting(true);
 $('sortDone').onclick = () => setSorting(false);
@@ -164,23 +281,13 @@ async function endSortDrag(e) {
 $('pages').addEventListener('pointerup', endSortDrag);
 $('pages').addEventListener('pointercancel', endSortDrag);
 
-function setThumb(p) {
-  if (thumbs.has(p.id)) URL.revokeObjectURL(thumbs.get(p.id));
-  thumbs.set(p.id, URL.createObjectURL(p.processed));
-}
-
-$('btnClear').onclick = async () => {
-  if (!confirm(`Bütün ${pages.length} səhifə silinsin?`)) return;
-  await store.clear();
-  pages = [];
-  renderPages();
-};
-
 // ======================================================= Kamera
 let stream = null, track = null, detectTimer = null, smoothQuad = null, torchOn = false;
 const video = $('video'), overlay = $('overlay');
 
-$('btnCamera').onclick = () => openCamera();
+$('btnCamera').onclick = () => openCamera();                       // açıq sənədə səhifə əlavə et
+$('homeCamera').onclick = () => { currentDoc = null; openCamera(); };  // yeni sənəd
+$('homeGallery').onclick = () => { currentDoc = null; $('fileInput').click(); };
 
 async function openCamera() {
   // Bu cihazda brauzer kamerası aşağı keyfiyyətlidirsə — birbaşa telefonun öz kamerası (tam keyfiyyət)
@@ -194,7 +301,7 @@ async function openCamera() {
   renderPages();
   const ok = await startStream();
   if (!ok) {
-    show('home');
+    show(currentDoc ? 'doc' : 'home');
     toast('Kameraya icazə verilmədi. Sistem kamerasından istifadə edin.');
     $('nativeCam').click();
   }
@@ -214,6 +321,7 @@ async function startStream() {
   track = stream.getVideoTracks()[0];
   video.srcObject = stream;
   try { await video.play(); } catch {}
+  if (!track) return false;   // bu arada kamera bağlanıb
   const caps = track.getCapabilities?.() || {};
   $('camTorch').hidden = !caps.torch;
   torchOn = false;
@@ -270,7 +378,7 @@ function stopStream() {
 
 function closeCamera() {
   stopStream();
-  show('home');
+  showDocOrHome();
 }
 
 document.addEventListener('visibilitychange', () => {
@@ -419,8 +527,8 @@ function stopDetect() {
 
 $('camClose').onclick = closeCamera;
 $('camDone').onclick = closeCamera;
-$('camHd').onclick = () => { stopStream(); show('home'); $('nativeCam').click(); };
-$('camGallery').onclick = () => { stopStream(); show('home'); $('fileInput').click(); };
+$('camHd').onclick = () => { stopStream(); show(currentDoc ? 'doc' : 'home'); $('nativeCam').click(); };
+$('camGallery').onclick = () => { stopStream(); show(currentDoc ? 'doc' : 'home'); $('fileInput').click(); };
 
 $('camTorch').onclick = async () => {
   if (!track) return;
@@ -438,7 +546,7 @@ $('camShot').onclick = async () => {
   if (camInfo?.mode === 'native') {
     localStorage.setItem('camMode', 'native');
     stopStream();
-    show('home');
+    show(currentDoc ? 'doc' : 'home');
     $('nativeCam').click();
     toast('Bundan sonra kamera düyməsi telefonun öz kamerasını açacaq (tam keyfiyyət)', 3500);
     return;
@@ -515,7 +623,7 @@ $('fileInput').onchange = async (e) => {
     } catch (err) { console.warn(err); }
   }
   busy(false);
-  renderPages();
+  if (currentDoc) openDoc(currentDoc);
   toast(`${n} səhifə əlavə olundu. Düzəltmək üçün səhifəyə toxunun.`);
 };
 
@@ -641,7 +749,7 @@ function cancelCrop() {
   crop = null;
   if (fromCam && stream && camInfo?.mode !== 'photo') { show('camera'); startDetect(); }
   else if (fromCam && camInfo?.mode === 'photo') openCamera();   // takePhoto-dan sonra axını təzələ
-  else { stopStream(); show('home'); }
+  else { stopStream(); showDocOrHome(); }
 }
 $('cropCancel').onclick = cancelCrop;
 
@@ -825,7 +933,7 @@ function closeFilter() {
 function filterBack() {
   if (filt?.isNew && crop) { closeFilter(); show('crop'); requestAnimationFrame(layoutCrop); return; }
   closeFilter();
-  show('home');
+  showDocOrHome();
 }
 $('filterBack').onclick = filterBack;
 
@@ -843,11 +951,13 @@ async function savePage(page, warpedCanvas, processedCanvas, mode, adj = null) {
     canvasToBlob(warpedCanvas, 'image/jpeg', 0.92),
     canvasToBlob(processedCanvas, 'image/jpeg', 0.93),
   ]);
-  const p = page || { id: uid(), order: Date.now() + Math.random() };
+  if (!page) await ensureDoc();
+  const p = page || { id: uid(), docId: currentDoc.id, order: Date.now() + Math.random() };
   Object.assign(p, { warped, processed, mode, adj, w: processedCanvas.width, h: processedCanvas.height });
   await store.put(p);
-  if (!page) pages.push(p);
+  if (!page) { pages.push(p); allPages.push(p); }
   setThumb(p);
+  await touchDoc();
   return p;
 }
 
@@ -870,7 +980,7 @@ async function saveFilter(thenCamera) {
     else openCamera();
   } else {
     stopStream();
-    show('home');
+    openDoc(currentDoc);
     if (wasNew) toast('Səhifə əlavə olundu');
   }
 }
@@ -906,9 +1016,11 @@ $('fDelete').onclick = async () => {
   const p = filt.page;
   await store.del(p.id);
   pages = pages.filter(x => x !== p);
+  allPages = allPages.filter(x => x !== p);
   closeFilter();
-  renderPages();
-  show('home');
+  if (!pages.length) { await deleteDoc(currentDoc); goHome(); return; }
+  await touchDoc();
+  openDoc(currentDoc);
 };
 
 // ======================================================= Mətn tanıma (OCR)
@@ -960,11 +1072,13 @@ function renderIdBar() {
   $('idBar').hidden = !idJob;
   if (idJob) $('idText').textContent = idJob.stage === 'front' ? 'Vəsiqə: ÖN tərəfini çəkin' : 'Vəsiqə: indi ARXA tərəfini çəkin';
 }
-$('btnId').onclick = () => {
+function startId() {
+  currentDoc = null;                 // vəsiqə həmişə yeni sənəddir
   idJob = { stage: 'front', front: null };
   renderIdBar();
   openCamera();
-};
+}
+$('homeId').onclick = startId;
 $('idShoot').onclick = () => openCamera();
 $('idCancel').onclick = () => { idJob = null; renderIdBar(); };
 
@@ -1007,13 +1121,13 @@ async function saveIdSide() {
   busy(true, 'Vəsiqə səhifəsi hazırlanır…');
   try {
     const page = composeId(idJob.front, card);
+    await ensureDoc('Şəxsiyyət vəsiqəsi ' + fmtDate(Date.now()).split(' ')[0]);
     await savePage(null, page, page, 'original');
   } finally { busy(false); }
   idJob = null;
   renderIdBar();
   stopStream();
-  show('home');
-  renderPages();
+  openDoc(currentDoc);
   toast('Vəsiqə səhifəsi hazırdır (həqiqi ölçüdə)', 2500);
 }
 
@@ -1062,7 +1176,7 @@ async function generatePdf() {
 }
 
 $('btnPdf').onclick = () => {
-  $('pdfName').value = defaultName();
+  $('pdfName').value = currentDoc?.name || defaultName();
   openSheet('sheet');
   generatePdf();
 };
@@ -1106,12 +1220,11 @@ $('pdfShare').onclick = async () => {
 
 // "Paylaşdıqdan sonra sil" açıqdırsa: göndəriləndən sonra səhifələr telefondan silinir
 async function afterShared() {
-  if (localStorage.getItem('autoDel') !== '1') return;
-  await store.clear();
-  pages = [];
-  renderPages();
+  if (localStorage.getItem('autoDel') !== '1' || !currentDoc) return;
+  await deleteDoc(currentDoc);
   closeSheet('sheet');
-  toast('PDF göndərildi — səhifələr telefondan silindi', 3000);
+  goHome();
+  toast('PDF göndərildi — sənəd telefondan silindi', 3000);
 }
 
 $('pdfDownload').onclick = async () => {
@@ -1147,7 +1260,7 @@ $('setAutoDel').onchange = e => localStorage.setItem('autoDel', e.target.checked
 
 // ======================================================= Başlanğıc
 history.replaceState(null, '');
-loadPages();
+loadAll();
 
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   const hadController = !!navigator.serviceWorker.controller;
@@ -1169,4 +1282,4 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') {
 }
 
 // Test üçün
-window.__scanner = { liveQuad: () => drawnQuad, crop: () => crop, camInfo: () => camInfo, openCrop, enhance, detectDocument, warp, generatePdf, get pages() { return pages; } };
+window.__scanner = { liveQuad: () => drawnQuad, crop: () => crop, camInfo: () => camInfo, openCrop, enhance, detectDocument, warp, generatePdf, get pages() { return pages; }, get docs() { return docs; } };

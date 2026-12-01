@@ -16,22 +16,66 @@
 </head>
 <body>
 
-<!-- ============ ƏSAS EKRAN ============ -->
+<!-- ============ ƏSAS EKRAN: SƏNƏDLƏR ============ -->
 <section id="home" class="view active">
   <header class="bar">
-    <h1>Skaner <small class="ver">v11</small></h1>
+    <h1>Skaner <small class="ver">v12</small></h1>
     <div class="bar-actions">
-      <button id="btnId" class="icon-btn" title="Şəxsiyyət vəsiqəsi">
-        <svg viewBox="0 0 24 24"><rect x="2.5" y="5" width="19" height="14" rx="2"/><circle cx="8.5" cy="11" r="2"/><path d="M5.5 16c.6-1.6 1.7-2.4 3-2.4s2.4.8 3 2.4M14 10h4.5M14 13.5h3.5"/></svg>
-      </button>
-      <button id="btnSort" class="icon-btn" title="Səhifələri sırala" hidden>
-        <svg viewBox="0 0 24 24"><path d="M7 4v16M3.5 7.5 7 4l3.5 3.5M17 20V4M13.5 16.5 17 20l3.5-3.5"/></svg>
-      </button>
-      <button id="btnClear" class="icon-btn" title="Hamısını sil" hidden>
-        <svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></svg>
+      <button id="btnView" class="icon-btn" title="Görünüş: şəbəkə / siyahı">
+        <svg id="icoGrid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+        <svg id="icoList" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/></svg>
       </button>
       <button id="btnSettings" class="icon-btn" title="Parametrlər">
         <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <div id="idBar" class="info-bar id" hidden>
+    <span id="idText">Vəsiqənin ÖN tərəfini çəkin</span>
+    <button id="idShoot" class="pill-btn">Çək</button>
+    <button id="idCancel" class="pill-btn ghost">Ləğv</button>
+  </div>
+
+  <main id="docs" class="docs grid"></main>
+
+  <div id="empty" class="empty">
+    <svg viewBox="0 0 24 24"><path d="M7 3H5a2 2 0 0 0-2 2v2M17 3h2a2 2 0 0 1 2 2v2M7 21H5a2 2 0 0 1-2-2v-2M17 21h2a2 2 0 0 0 2-2v-2M7 12h10"/></svg>
+    <p><b>Sənədi skan etmək üçün</b><br>aşağıdakı kamera düyməsinə basın</p>
+  </div>
+
+  <footer class="dock">
+    <button id="homeGallery" class="dock-btn">
+      <svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/></svg>
+      <span>Qalereya</span>
+    </button>
+    <button id="homeCamera" class="shutter-main" aria-label="Yeni skan">
+      <svg viewBox="0 0 24 24"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3z"/><circle cx="12" cy="13" r="3.5"/></svg>
+    </button>
+    <button id="homeId" class="dock-btn">
+      <svg viewBox="0 0 24 24"><rect x="2.5" y="5" width="19" height="14" rx="2"/><circle cx="8.5" cy="11" r="2"/><path d="M5.5 16c.6-1.6 1.7-2.4 3-2.4s2.4.8 3 2.4M14 10h4.5M14 13.5h3.5"/></svg>
+      <span>Vəsiqə</span>
+    </button>
+  </footer>
+  <input id="fileInput" type="file" accept="image/*" multiple hidden>
+  <input id="nativeCam" type="file" accept="image/*" capture="environment" hidden>
+</section>
+
+<!-- ============ SƏNƏD (SƏHİFƏLƏR) ============ -->
+<section id="doc" class="view">
+  <header class="bar">
+    <button id="docBack" class="icon-btn" aria-label="Geri">
+      <svg viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg>
+    </button>
+    <button id="docTitle" class="doc-title" title="Adı dəyiş"><span id="docName">Sənəd</span>
+      <svg viewBox="0 0 24 24"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>
+    </button>
+    <div class="bar-actions">
+      <button id="btnSort" class="icon-btn" title="Səhifələri sırala" hidden>
+        <svg viewBox="0 0 24 24"><path d="M7 4v16M3.5 7.5 7 4l3.5 3.5M17 20V4M13.5 16.5 17 20l3.5-3.5"/></svg>
+      </button>
+      <button id="btnClear" class="icon-btn" title="Sənədi sil">
+        <svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></svg>
       </button>
     </div>
   </header>
@@ -40,25 +84,15 @@
     <span>Səhifəni sürüşdürüb yerini dəyişin</span>
     <button id="sortDone" class="pill-btn">Hazır</button>
   </div>
-  <div id="idBar" class="info-bar id" hidden>
-    <span id="idText">Vəsiqənin ÖN tərəfini çəkin</span>
-    <button id="idShoot" class="pill-btn">Çək</button>
-    <button id="idCancel" class="pill-btn ghost">Ləğv</button>
-  </div>
 
   <main id="pages" class="pages"></main>
-
-  <div id="empty" class="empty">
-    <svg viewBox="0 0 24 24"><path d="M7 3H5a2 2 0 0 0-2 2v2M17 3h2a2 2 0 0 1 2 2v2M7 21H5a2 2 0 0 1-2-2v-2M17 21h2a2 2 0 0 0 2-2v-2M7 12h10"/></svg>
-    <p><b>Sənədi skan etmək üçün</b><br>aşağıdakı kamera düyməsinə basın</p>
-  </div>
 
   <footer class="dock">
     <button id="btnGallery" class="dock-btn">
       <svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/></svg>
       <span>Qalereya</span>
     </button>
-    <button id="btnCamera" class="shutter-main" aria-label="Kamera">
+    <button id="btnCamera" class="shutter-main" aria-label="Səhifə əlavə et">
       <svg viewBox="0 0 24 24"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3z"/><circle cx="12" cy="13" r="3.5"/></svg>
     </button>
     <button id="btnPdf" class="dock-btn" disabled>
@@ -66,8 +100,6 @@
       <span>PDF</span>
     </button>
   </footer>
-  <input id="fileInput" type="file" accept="image/*" multiple hidden>
-  <input id="nativeCam" type="file" accept="image/*" capture="environment" hidden>
 </section>
 
 <!-- ============ KAMERA ============ -->

@@ -857,7 +857,8 @@ function percentile(arr, p) {
 // Rejim parametrləri
 const PRESETS = {
   auto: { color: true, sat: 1.25, gamma: 1.22, sharp: 0.75, white: [205, 240], inkCap: 100 },
-  autoGray: { color: true, sat: 1.2, gamma: 1.45, sharp: 1.0, white: [192, 230], inkCap: 125 },
+  // Qara-ağ çap/surət: OmniFix kimi — fon tam ağ, mətn tam qara, kənarlar hamar (S-əyrisi)
+  autoGray: { color: true, sat: 1.2, gamma: 1.3, sharp: 1.0, white: [192, 230], inkCap: 125, curve: [55, 205] },
   text: { color: false, gamma: 1.6, sharp: 1.2, white: [185, 225], inkCap: 135 },
   gray: { color: false, gamma: 1.15, sharp: 0.8, white: [215, 245], inkCap: 90 },
   bw: { color: false, gamma: 1.4, sharp: 1.0, white: [185, 225], inkCap: 135, bw: true },
@@ -917,6 +918,7 @@ export function enhance(src, mode = 'auto') {
     // 4) Kağızı tam ağart (dənəvərlik, qalıq ləkə, zəif kölgə yox olur)
     const t = smooth(w0, w1, v);
     v = v + (255 - v) * t;
+    if (P.curve) v = smooth(P.curve[0], P.curve[1], v) * 255;
     if (P.bw) {
       v = smooth(110, 175, v) * 255;
       o[j] = o[j + 1] = o[j + 2] = v;

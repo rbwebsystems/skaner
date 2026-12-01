@@ -253,3 +253,28 @@ svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width:
   width: 100%; height: 42vh; font: 14px/1.45 -apple-system, system-ui, sans-serif; padding: 12px;
   border: 1.5px solid #d1d5db; border-radius: 10px; resize: none; -webkit-user-select: text; user-select: text;
 }
+
+/* ---------- v12: sənəd kitabxanası ---------- */
+.docs { flex: 1; overflow-y: auto; padding: 14px 14px 140px; }
+.docs.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 14px; align-content: start; }
+.docs.list { display: flex; flex-direction: column; gap: 10px; }
+.doc-card { text-align: left; background: var(--card); border-radius: 12px; overflow: hidden;
+  box-shadow: 0 1px 3px rgba(0,0,0,.12), 0 4px 14px rgba(0,0,0,.06); }
+.doc-card .thumb { display: block; width: 100%; aspect-ratio: 1 / 1.25; background: #e5e7eb; position: relative; }
+.doc-card .thumb img { width: 100%; height: 100%; object-fit: cover; object-position: top; display: block; }
+.doc-card .badge { position: absolute; right: 6px; bottom: 6px; background: rgba(17,24,39,.8); color: #fff;
+  font-size: 11px; font-weight: 700; border-radius: 9px; padding: 2px 7px; }
+.doc-card .meta { padding: 8px 10px 10px; }
+.doc-card .name { font-size: 14px; font-weight: 700; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.doc-card .sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+.docs.list .doc-card { display: flex; align-items: center; gap: 12px; padding: 8px; }
+.docs.list .doc-card .thumb { width: 56px; height: 72px; aspect-ratio: auto; flex-shrink: 0; border-radius: 6px; overflow: hidden; }
+.docs.list .doc-card .badge { display: none; }
+.docs.list .doc-card .meta { padding: 0; flex: 1; min-width: 0; }
+.docs.list .doc-card .name { font-size: 15px; }
+.docs.list .doc-card .chev { color: #9ca3af; }
+.docs.grid .doc-card .chev { display: none; }
+.doc-title { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; color: #fff; font-size: 17px; font-weight: 700; }
+.doc-title span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.doc-title svg { width: 16px; height: 16px; opacity: .75; flex-shrink: 0; }
+#doc .dock { position: absolute; }
