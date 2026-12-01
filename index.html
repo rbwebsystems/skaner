@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="az">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+  <meta name="theme-color" content="#0f766e">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Skaner">
+  <title>Skaner</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+
+<!-- ============ ƏSAS EKRAN ============ -->
+<section id="home" class="view active">
+  <header class="bar">
+    <h1>Skaner</h1>
+    <button id="btnClear" class="icon-btn" title="Hamısını sil" hidden>
+      <svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></svg>
+    </button>
+  </header>
+
+  <main id="pages" class="pages"></main>
+
+  <div id="empty" class="empty">
+    <svg viewBox="0 0 24 24"><path d="M7 3H5a2 2 0 0 0-2 2v2M17 3h2a2 2 0 0 1 2 2v2M7 21H5a2 2 0 0 1-2-2v-2M17 21h2a2 2 0 0 0 2-2v-2M7 12h10"/></svg>
+    <p><b>Sənədi skan etmək üçün</b><br>aşağıdakı kamera düyməsinə basın</p>
+  </div>
+
+  <footer class="dock">
+    <button id="btnGallery" class="dock-btn">
+      <svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/></svg>
+      <span>Qalereya</span>
+    </button>
+    <button id="btnCamera" class="shutter-main" aria-label="Kamera">
+      <svg viewBox="0 0 24 24"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3z"/><circle cx="12" cy="13" r="3.5"/></svg>
+    </button>
+    <button id="btnPdf" class="dock-btn" disabled>
+      <svg viewBox="0 0 24 24"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8M16 6l-4-4-4 4M12 2v13"/></svg>
+      <span>PDF</span>
+    </button>
+  </footer>
+  <input id="fileInput" type="file" accept="image/*" multiple hidden>
+  <input id="nativeCam" type="file" accept="image/*" capture="environment" hidden>
+</section>
+
+<!-- ============ KAMERA ============ -->
+<section id="camera" class="view dark">
+  <div class="cam-stage">
+    <video id="video" playsinline muted autoplay></video>
+    <canvas id="overlay"></canvas>
+  </div>
+  <div class="cam-top">
+    <button id="camClose" class="icon-btn light" aria-label="Bağla">
+      <svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>
+    </button>
+    <span id="camHint" class="cam-hint">Sənədi kadra yerləşdirin</span>
+    <button id="camTorch" class="icon-btn light" aria-label="İşıq" hidden>
+      <svg viewBox="0 0 24 24"><path d="M13 2 3 14h9l-1 8 10-12h-9z"/></svg>
+    </button>
+  </div>
+  <div class="cam-bottom">
+    <button id="camGallery" class="icon-btn light" aria-label="Qalereya">
+      <svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/></svg>
+    </button>
+    <button id="camShot" class="shutter" aria-label="Çək"></button>
+    <button id="camDone" class="count-btn" aria-label="Hazır"><span id="camCount">0</span></button>
+  </div>
+</section>
+
+<!-- ============ KƏSMƏ ============ -->
+<section id="crop" class="view dark">
+  <header class="bar dark">
+    <button id="cropCancel" class="text-btn">Ləğv et</button>
+    <h2>Kənarları düzəlt</h2>
+    <button id="cropNext" class="text-btn primary">Davam</button>
+  </header>
+  <div id="cropStage" class="crop-stage">
+    <div id="cropBox" class="crop-box">
+      <canvas id="cropCanvas"></canvas>
+      <svg id="cropSvg"></svg>
+    </div>
+    <canvas id="loupe" class="loupe" width="220" height="220"></canvas>
+  </div>
+  <footer class="tools">
+    <button id="cropRotate" class="tool"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5"/></svg><span>Fırlat</span></button>
+    <button id="cropAuto" class="tool"><svg viewBox="0 0 24 24"><path d="m12 3 2 5 5 2-5 2-2 5-2-5-5-2 5-2z"/></svg><span>Avto</span></button>
+    <button id="cropFull" class="tool"><svg viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/></svg><span>Tam</span></button>
+  </footer>
+</section>
+
+<!-- ============ FİLTR / SƏHİFƏ REDAKTƏSİ ============ -->
+<section id="filter" class="view dark">
+  <header class="bar dark">
+    <button id="filterBack" class="text-btn">Geri</button>
+    <h2 id="filterTitle">Təmizləmə</h2>
+    <button id="filterSave" class="text-btn primary">Saxla</button>
+  </header>
+  <div class="preview-stage">
+    <img id="preview" alt="">
+  </div>
+  <div id="modes" class="modes"></div>
+  <footer class="tools">
+    <button id="fRotate" class="tool"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5"/></svg><span>Fırlat</span></button>
+    <button id="fLeft" class="tool edit-only"><svg viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg><span>Sola</span></button>
+    <button id="fRight" class="tool edit-only"><svg viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg><span>Sağa</span></button>
+    <button id="fDelete" class="tool edit-only danger"><svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></svg><span>Sil</span></button>
+    <button id="fMore" class="tool new-only"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span>Saxla + növbəti</span></button>
+  </footer>
+</section>
+
+<!-- ============ PDF PAYLAŞ ============ -->
+<div id="sheet" class="sheet-wrap">
+  <div class="sheet">
+    <div class="grip"></div>
+    <h3>PDF hazırla</h3>
+    <label class="field">
+      <span>Faylın adı</span>
+      <input id="pdfName" type="text" autocomplete="off">
+    </label>
+    <div class="seg" id="quality">
+      <button data-q="small">Kiçik</button>
+      <button data-q="normal" class="on">Normal</button>
+      <button data-q="high">Yüksək</button>
+    </div>
+    <p id="pdfInfo" class="muted"></p>
+    <button id="pdfShare" class="big-btn">
+      <svg viewBox="0 0 24 24"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4"/></svg>
+      Paylaş (WhatsApp və s.)
+    </button>
+    <button id="pdfDownload" class="big-btn ghost">
+      <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>
+      Telefona yüklə
+    </button>
+    <button id="sheetClose" class="big-btn plain">Bağla</button>
+  </div>
+</div>
+
+<div id="busy" class="busy"><div class="spinner"></div></div>
+<div id="toast" class="toast"></div>
+
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
