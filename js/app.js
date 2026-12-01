@@ -36,10 +36,29 @@ function show(view) {
   if (view === 'home' && history.state?.inner) { ignorePop = true; history.back(); }
 }
 
+// ---- Alt pəncərələr (PDF, parametrlər, mətn)
+const SHEETS = ['sheet', 'settings', 'ocrSheet'];
+const openSheetId = () => SHEETS.find(id => $(id).classList.contains('open'));
+function openSheet(id) {
+  $(id).classList.add('open');
+  if (!history.state?.inner) history.pushState({ inner: 1 }, '');
+}
+function closeSheet(id = openSheetId()) {
+  if (!id) return;
+  $(id).classList.remove('open');
+  if (history.state?.inner && current === 'home' && !openSheetId()) { ignorePop = true; history.back(); }
+}
+SHEETS.forEach(id => $(id).addEventListener('click', e => { if (e.target === $(id)) closeSheet(id); }));
+
 // Android "geri" düyməsi
 window.addEventListener('popstate', () => {
   if (ignorePop) { ignorePop = false; return; }
-  if ($('sheet').classList.contains('open')) { closeSheet(); return; }
+  if (openSheetId()) {
+    $(openSheetId()).classList.remove('open');
+    if (current !== 'home') history.pushState({ inner: 1 }, '');
+    return;
+  }
+  if (sorting) { setSorting(false); return; }
   if (current === 'camera') closeCamera();
   else if (current === 'crop') cancelCrop();
   else if (current === 'filter') filterBack();
@@ -65,16 +84,85 @@ function renderPages() {
     if (!thumbs.has(p.id)) thumbs.set(p.id, URL.createObjectURL(p.processed));
     const el = document.createElement('button');
     el.className = 'page';
-    el.innerHTML = `<img alt="" src="${thumbs.get(p.id)}"><span class="num">${i + 1}</span>`;
-    el.onclick = () => editPage(p);
+    el.dataset.id = p.id;
+    el.innerHTML = `<img alt="" src="${thumbs.get(p.id)}" draggable="false"><span class="num">${i + 1}</span>`;
+    el.onclick = () => { if (!sorting) editPage(p); };
     box.appendChild(el);
   });
   for (const [id, url] of thumbs) if (!alive.has(id)) { URL.revokeObjectURL(url); thumbs.delete(id); }
   $('empty').style.display = pages.length ? 'none' : '';
   $('btnPdf').disabled = !pages.length;
-  $('btnClear').hidden = !pages.length;
+  $('btnClear').hidden = !pages.length || sorting;
+  $('btnSort').hidden = pages.length < 2 || sorting;
+  if (sorting && pages.length < 2) setSorting(false);
   $('camCount').textContent = pages.length;
 }
+
+// ---- Sürüşdürərək sıralama
+let sorting = false, sortDrag = null;
+function setSorting(on) {
+  sorting = on;
+  $('pages').classList.toggle('sorting', on);
+  $('sortBar').hidden = !on;
+  $('btnSort').hidden = on || pages.length < 2;
+  $('btnClear').hidden = on || !pages.length;
+}
+$('btnSort').onclick = () => setSorting(true);
+$('sortDone').onclick = () => setSorting(false);
+
+$('pages').addEventListener('pointerdown', (e) => {
+  if (!sorting) return;
+  const tile = e.target.closest('.page');
+  if (!tile) return;
+  e.preventDefault();
+  const r = tile.getBoundingClientRect();
+  const ghost = document.createElement('div');
+  ghost.className = 'drag-ghost';
+  ghost.innerHTML = `<img alt="" src="${tile.querySelector('img').src}">`;
+  Object.assign(ghost.style, { width: r.width + 'px', height: r.height + 'px', left: r.left + 'px', top: r.top + 'px' });
+  document.body.appendChild(ghost);
+  tile.classList.add('placeholder');
+  sortDrag = { tile, ghost, dx: e.clientX - r.left, dy: e.clientY - r.top, id: e.pointerId, scroll: 0 };
+  $('pages').setPointerCapture(e.pointerId);
+});
+
+$('pages').addEventListener('pointermove', (e) => {
+  if (!sortDrag || e.pointerId !== sortDrag.id) return;
+  const { tile, ghost } = sortDrag;
+  ghost.style.left = (e.clientX - sortDrag.dx) + 'px';
+  ghost.style.top = (e.clientY - sortDrag.dy) + 'px';
+  const over = document.elementFromPoint(e.clientX, e.clientY)?.closest('.page');
+  if (over && over !== tile && over.parentElement === tile.parentElement) {
+    const list = [...tile.parentElement.children];
+    if (list.indexOf(tile) < list.indexOf(over)) over.after(tile); else over.before(tile);
+  }
+  // Kənara yaxın: siyahını avtomatik sürüşdür
+  const box = $('pages').getBoundingClientRect();
+  sortDrag.scroll = e.clientY < box.top + 60 ? -14 : e.clientY > box.bottom - 120 ? 14 : 0;
+  if (sortDrag.scroll && !sortDrag.timer) {
+    sortDrag.timer = setInterval(() => { if (sortDrag?.scroll) $('pages').scrollTop += sortDrag.scroll; }, 16);
+  }
+});
+
+async function endSortDrag(e) {
+  if (!sortDrag || e.pointerId !== sortDrag.id) return;
+  const { tile, ghost, timer } = sortDrag;
+  clearInterval(timer);
+  sortDrag = null;
+  ghost.remove();
+  tile.classList.remove('placeholder');
+  const ids = [...$('pages').children].map(el => el.dataset.id);
+  const byId = new Map(pages.map(p => [p.id, p]));
+  const next = ids.map(id => byId.get(id)).filter(Boolean);
+  const changed = next.filter((p, i) => p !== pages[i]);
+  if (!changed.length) return;
+  next.forEach((p, i) => { p.order = i + 1; });
+  pages = next;
+  renderPages();
+  await Promise.all(pages.map(p => store.put(p)));
+}
+$('pages').addEventListener('pointerup', endSortDrag);
+$('pages').addEventListener('pointercancel', endSortDrag);
 
 function setThumb(p) {
   if (thumbs.has(p.id)) URL.revokeObjectURL(thumbs.get(p.id));
@@ -163,7 +251,7 @@ async function maximizeResolution() {
   }
   let mode = 'video';
   if (ic && photoMP > videoMP * 1.3) mode = 'photo';
-  else if (videoMP < 4.5) mode = 'native';
+  else if (videoMP < 4.5 && camModeSetting() !== 'live') mode = 'native';
   camInfo = { mode, videoMP, photoMP, ic };
   const mp = (mode === 'photo' ? photoMP : videoMP).toFixed(1);
   if (mode === 'native') {
@@ -267,11 +355,11 @@ function onDetect(r) {
       targetQuad = r.quad.map((p, i) => ({ x: (p.x + pendingQuad[i].x) / 2, y: (p.y + pendingQuad[i].y) / 2 }));
       pendingQuad = null;
     } else pendingQuad = r.quad;
-    hint.textContent = 'Sənəd tapıldı — çəkin';
+    hint.textContent = idJob ? (idJob.stage === 'front' ? 'Vəsiqənin ön tərəfi — çəkin' : 'Vəsiqənin arxa tərəfi — çəkin') : 'Sənəd tapıldı — çəkin';
     hint.classList.add('ok');
   } else if (now - lastFound > 700) {   // qısa itkilərdə yanıb-sönməsin
     targetQuad = null;
-    hint.textContent = 'Sənədi kadra yerləşdirin';
+    hint.textContent = idJob ? (idJob.stage === 'front' ? 'Vəsiqənin ÖN tərəfini kadra yerləşdirin' : 'Vəsiqənin ARXA tərəfini kadra yerləşdirin') : 'Sənədi kadra yerləşdirin';
     hint.classList.remove('ok');
   }
 }
@@ -624,19 +712,31 @@ $('cropNext').onclick = async () => {
     busy(true, 'Sətirlər düzləşdirilir…');
     await nextFrame();
     try { const st = straightenText(w); if (st.applied) w = st.canvas; } catch (e) { console.warn('straighten:', e); }
+    // Vəsiqə üfüqi olmalıdır: indi çevir ki, istifadəçi təmizləmə ekranında görüb lazım olsa düzəltsin
+    if (idJob && w.height > w.width) {
+      w = rotateCanvas(w, -1);
+      toast('Vəsiqə tərs görünürsə, "Fırlat" ilə düzəldin', 2600);
+    }
     busy(true);
-    await openFilter({ isNew: true, warped: w, mode: 'auto' });
+    // Vəsiqə üçün rəngli surət lazımdır (banklar, qurumlar) — defolt "Orijinal"
+    await openFilter({ isNew: true, warped: w, mode: idJob ? 'original' : 'auto' });
   } finally { busy(false); }
 };
 
 // ======================================================= Filtr / redaktə
-let filt = null; // { isNew, page, warped, mode, cache, url }
+let filt = null; // { isNew, page, warped, mode, cache, small, adj, url }
 const preview = $('preview');
 
-async function openFilter({ isNew, warped, mode, page = null }) {
-  filt = { isNew, page, warped, mode, cache: new Map(), url: null };
+async function openFilter({ isNew, warped, mode, page = null, adj = null }) {
+  filt = { isNew, page, warped, mode, cache: new Map(), small: new Map(), adj: adj || { b: 0, c: 0 }, url: null };
   $('filter').classList.toggle('is-new', isNew);
-  $('filterTitle').textContent = isNew ? 'Təmizləmə' : `Səhifə ${pages.indexOf(page) + 1}`;
+  $('filter').classList.toggle('id-mode', !!(idJob && isNew));
+  $('filterTitle').textContent = idJob && isNew
+    ? (idJob.stage === 'front' ? 'Vəsiqə — ön tərəf' : 'Vəsiqə — arxa tərəf')
+    : isNew ? 'Təmizləmə' : `Səhifə ${pages.indexOf(page) + 1}`;
+  $('adjB').value = filt.adj.b; $('adjC').value = filt.adj.c;
+  $('adjPanel').hidden = true;
+  $('fAdjust').classList.remove('on');
   show('filter');
   await applyMode(mode);
 }
@@ -653,21 +753,68 @@ function renderModes() {
   });
 }
 
-async function applyMode(mode) {
-  filt.mode = mode;
-  renderModes();
-  let c = filt.cache.get(mode);
-  if (!c) {
-    busy(true);
-    await nextFrame();
-    try { c = enhance(filt.warped, mode); filt.cache.set(mode, c); }
-    finally { busy(false); }
+// ---- Əl ilə parlaqlıq / kontrast (LUT ilə, sürətli)
+function applyAdj(src, adj) {
+  if (!adj || (!+adj.b && !+adj.c)) return src;
+  const b = +adj.b * 2.2, cc = +adj.c * 2;
+  const k = (259 * (cc + 255)) / (255 * (259 - cc));
+  const lut = new Uint8ClampedArray(256);
+  for (let v = 0; v < 256; v++) lut[v] = k * (v - 128) + 128 + b;
+  const out = makeCanvas(src.width, src.height);
+  const g = out.getContext('2d', { willReadFrequently: true });
+  g.drawImage(src, 0, 0);
+  const id = g.getImageData(0, 0, out.width, out.height), d = id.data;
+  for (let i = 0; i < d.length; i += 4) { d[i] = lut[d[i]]; d[i + 1] = lut[d[i + 1]]; d[i + 2] = lut[d[i + 2]]; }
+  g.putImageData(id, 0, 0);
+  return out;
+}
+
+// Önizləmə kiçik nüsxə üzərində (sürüşdürücü cəld cavab versin); saxlananda tam ölçü
+async function renderPreview() {
+  if (!filt) return;
+  const base = filt.cache.get(filt.mode);
+  let small = filt.small.get(filt.mode);
+  if (!small) {
+    const s = Math.min(1, 1400 / Math.max(base.width, base.height));
+    small = makeCanvas(base.width * s, base.height * s);
+    const g = small.getContext('2d');
+    g.imageSmoothingQuality = 'high';
+    g.drawImage(base, 0, 0, small.width, small.height);
+    filt.small.set(filt.mode, small);
   }
-  const blob = await canvasToBlob(c, 'image/jpeg', 0.85);
+  const blob = await canvasToBlob(applyAdj(small, filt.adj), 'image/jpeg', 0.88);
+  if (!filt) return;
   if (filt.url) URL.revokeObjectURL(filt.url);
   filt.url = URL.createObjectURL(blob);
   preview.src = filt.url;
 }
+
+async function applyMode(mode) {
+  filt.mode = mode;
+  renderModes();
+  if (!filt.cache.get(mode)) {
+    busy(true);
+    await nextFrame();
+    try { filt.cache.set(mode, enhance(filt.warped, mode)); }
+    finally { busy(false); }
+  }
+  await renderPreview();
+}
+
+$('fAdjust').onclick = () => {
+  const open = $('adjPanel').hidden;
+  $('adjPanel').hidden = !open;
+  $('fAdjust').classList.toggle('on', open);
+};
+let adjTimer = 0;
+function onAdj() {
+  filt.adj = { b: +$('adjB').value, c: +$('adjC').value };
+  clearTimeout(adjTimer);
+  adjTimer = setTimeout(renderPreview, 60);
+}
+$('adjB').oninput = onAdj;
+$('adjC').oninput = onAdj;
+$('adjReset').onclick = () => { $('adjB').value = 0; $('adjC').value = 0; onAdj(); };
 
 function closeFilter() {
   if (filt?.url) URL.revokeObjectURL(filt.url);
@@ -687,16 +834,17 @@ $('fRotate').onclick = async () => {
   const old = filt.cache;
   filt.cache = new Map();
   for (const [k, v] of old) filt.cache.set(k, rotateCanvas(v, 1));
+  filt.small = new Map();
   await applyMode(filt.mode);
 };
 
-async function savePage(page, warpedCanvas, processedCanvas, mode) {
+async function savePage(page, warpedCanvas, processedCanvas, mode, adj = null) {
   const [warped, processed] = await Promise.all([
     canvasToBlob(warpedCanvas, 'image/jpeg', 0.92),
     canvasToBlob(processedCanvas, 'image/jpeg', 0.93),
   ]);
   const p = page || { id: uid(), order: Date.now() + Math.random() };
-  Object.assign(p, { warped, processed, mode, w: processedCanvas.width, h: processedCanvas.height });
+  Object.assign(p, { warped, processed, mode, adj, w: processedCanvas.width, h: processedCanvas.height });
   await store.put(p);
   if (!page) pages.push(p);
   setThumb(p);
@@ -704,9 +852,10 @@ async function savePage(page, warpedCanvas, processedCanvas, mode) {
 }
 
 async function saveFilter(thenCamera) {
+  if (idJob && filt.isNew) return saveIdSide();
   busy(true);
   try {
-    await savePage(filt.page, filt.warped, filt.cache.get(filt.mode), filt.mode);
+    await savePage(filt.page, filt.warped, applyAdj(filt.cache.get(filt.mode), filt.adj), filt.mode, filt.adj);
   } catch (e) {
     console.error(e);
     toast('Saxlanmadı: ' + e.message);
@@ -732,7 +881,7 @@ async function editPage(p) {
   busy(true);
   try {
     const w = await loadToCanvas(p.warped, 4000);
-    await openFilter({ isNew: false, page: p, warped: w, mode: p.mode });
+    await openFilter({ isNew: false, page: p, warped: w, mode: p.mode, adj: p.adj });
   } catch (e) {
     toast('Səhifə açılmadı');
   } finally { busy(false); }
@@ -761,6 +910,112 @@ $('fDelete').onclick = async () => {
   renderPages();
   show('home');
 };
+
+// ======================================================= Mətn tanıma (OCR)
+const OCR_STATUS = {
+  'loading tesseract core': 'Mətn tanıma yüklənir',
+  'initializing tesseract': 'Hazırlanır',
+  'loading language traineddata': 'Azərbaycan dili modeli yüklənir',
+  'initializing api': 'Hazırlanır',
+  'recognizing text': 'Mətn tanınır',
+};
+let ocrText = '';
+$('fOcr').onclick = async () => {
+  const base = applyAdj(filt.cache.get(filt.mode), filt.adj);
+  busy(true, 'Mətn tanıma hazırlanır…');
+  try {
+    const { recognize } = await import('./ocr.js');
+    const r = await recognize(base, m => {
+      const label = OCR_STATUS[m.status] || 'Hazırlanır';
+      busy(true, `${label}… ${Math.round((m.progress || 0) * 100)}%` + (m.status === 'recognizing text' ? '' : ' (yalnız ilk dəfə)'));
+    });
+    ocrText = r.text;
+    $('ocrText').value = ocrText || '';
+    $('ocrInfo').textContent = ocrText
+      ? `${ocrText.split(/\s+/).filter(Boolean).length} söz tanındı · etibarlılıq ${Math.round(r.confidence)}%`
+      : 'Mətn tapılmadı';
+    openSheet('ocrSheet');
+  } catch (e) {
+    console.warn('OCR:', e);
+    toast('Mətn tanıma alınmadı: ' + (e.message || e));
+  } finally { busy(false); }
+};
+$('ocrCopy').onclick = async () => {
+  const t = $('ocrText').value;
+  try { await navigator.clipboard.writeText(t); toast('Mətn kopyalandı'); }
+  catch { $('ocrText').select(); document.execCommand('copy'); toast('Mətn kopyalandı'); }
+};
+$('ocrShare').onclick = async () => {
+  const file = new File([$('ocrText').value], 'metn.txt', { type: 'text/plain' });
+  if (navigator.canShare?.({ files: [file] })) {
+    try { await navigator.share({ files: [file] }); } catch (e) { if (e.name !== 'AbortError') toast('Paylaşma alınmadı'); }
+  } else download(file, 'metn.txt');
+};
+$('ocrClose').onclick = () => closeSheet('ocrSheet');
+
+// ======================================================= Şəxsiyyət vəsiqəsi rejimi
+// Ön və arxa tərəf bir A4 səhifəyə HƏQİQİ ölçüdə (85.6 × 54 mm, 300 dpi) yerləşdirilir — çap üçün hazır.
+let idJob = null;   // { stage: 'front' | 'back', front: canvas }
+function renderIdBar() {
+  $('idBar').hidden = !idJob;
+  if (idJob) $('idText').textContent = idJob.stage === 'front' ? 'Vəsiqə: ÖN tərəfini çəkin' : 'Vəsiqə: indi ARXA tərəfini çəkin';
+}
+$('btnId').onclick = () => {
+  idJob = { stage: 'front', front: null };
+  renderIdBar();
+  openCamera();
+};
+$('idShoot').onclick = () => openCamera();
+$('idCancel').onclick = () => { idJob = null; renderIdBar(); };
+
+function composeId(front, back) {
+  const W = 2480, H = 3508;                       // A4, 300 dpi
+  const cw = Math.round(85.6 / 25.4 * 300), ch = Math.round(53.98 / 25.4 * 300);  // ID-1 kart: 1011 × 638
+  const c = makeCanvas(W, H);
+  const g = c.getContext('2d');
+  g.fillStyle = '#fff';
+  g.fillRect(0, 0, W, H);
+  g.imageSmoothingQuality = 'high';
+  const place = (img, y) => {
+    const src = img.height > img.width ? rotateCanvas(img, 1) : img;
+    g.drawImage(src, Math.round((W - cw) / 2), y, cw, ch);
+  };
+  place(front, 560);
+  place(back, 560 + ch + 200);
+  return c;
+}
+
+async function saveIdSide() {
+  const card = applyAdj(filt.cache.get(filt.mode), filt.adj);
+  const nativeCam = camModeSetting() === 'native' || camInfo?.mode === 'native';
+  closeFilter();
+  crop = null;
+  if (idJob.stage === 'front') {
+    idJob.front = card;
+    idJob.stage = 'back';
+    renderIdBar();
+    if (!nativeCam && navigator.mediaDevices?.getUserMedia) {
+      toast('Ön tərəf hazırdır — indi arxa tərəfi çəkin', 2500);
+      openCamera();
+    } else {
+      stopStream();
+      show('home');
+      toast('Ön tərəf hazırdır — "Çək" düyməsi ilə arxa tərəfi çəkin', 3000);
+    }
+    return;
+  }
+  busy(true, 'Vəsiqə səhifəsi hazırlanır…');
+  try {
+    const page = composeId(idJob.front, card);
+    await savePage(null, page, page, 'original');
+  } finally { busy(false); }
+  idJob = null;
+  renderIdBar();
+  stopStream();
+  show('home');
+  renderPages();
+  toast('Vəsiqə səhifəsi hazırdır (həqiqi ölçüdə)', 2500);
+}
 
 // ======================================================= PDF
 const QUALITY = {
@@ -808,17 +1063,10 @@ async function generatePdf() {
 
 $('btnPdf').onclick = () => {
   $('pdfName').value = defaultName();
-  $('sheet').classList.add('open');
-  if (!history.state?.inner) history.pushState({ inner: 1 }, '');
+  openSheet('sheet');
   generatePdf();
 };
-
-function closeSheet() {
-  $('sheet').classList.remove('open');
-  if (history.state?.inner && current === 'home') { ignorePop = true; history.back(); }
-}
-$('sheetClose').onclick = closeSheet;
-$('sheet').addEventListener('click', e => { if (e.target === $('sheet')) closeSheet(); });
+$('sheetClose').onclick = () => closeSheet('sheet');
 
 $('quality').addEventListener('click', e => {
   const b = e.target.closest('button');
@@ -846,6 +1094,7 @@ $('pdfShare').onclick = async () => {
   if (navigator.canShare?.({ files: [file] })) {
     try {
       await navigator.share({ files: [file], title: name });
+      await afterShared();
     } catch (e) {
       if (e.name !== 'AbortError') { toast('Paylaşma alınmadı, fayl yüklənir'); download(blob, name); }
     }
@@ -855,10 +1104,46 @@ $('pdfShare').onclick = async () => {
   }
 };
 
+// "Paylaşdıqdan sonra sil" açıqdırsa: göndəriləndən sonra səhifələr telefondan silinir
+async function afterShared() {
+  if (localStorage.getItem('autoDel') !== '1') return;
+  await store.clear();
+  pages = [];
+  renderPages();
+  closeSheet('sheet');
+  toast('PDF göndərildi — səhifələr telefondan silindi', 3000);
+}
+
 $('pdfDownload').onclick = async () => {
   const blob = pdfCache?.blob || await generatePdf();
   if (blob) { download(blob, fileName()); toast('PDF yükləndi'); }
 };
+
+// ======================================================= Parametrlər
+function camModeSetting() { return localStorage.getItem('camMode') || 'auto'; }
+const CAM_INFO = {
+  auto: 'Brauzer kamerası yaxşıdırsa canlı kamera (yaşıl çərçivə), zəifdirsə telefonun öz kamerası.',
+  live: 'Həmişə canlı kamera, yaşıl çərçivə ilə.',
+  native: 'Həmişə telefonun öz kamerası — ən yüksək keyfiyyət.',
+};
+function renderSettings() {
+  const m = camModeSetting();
+  $('setCam').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.v === m));
+  $('setCamInfo').textContent = CAM_INFO[m];
+  $('setAi').checked = aiOn;
+  $('setAi').disabled = !aiSupported;
+  $('setAutoDel').checked = localStorage.getItem('autoDel') === '1';
+}
+$('btnSettings').onclick = () => { renderSettings(); openSheet('settings'); };
+$('settingsClose').onclick = () => closeSheet('settings');
+$('setCam').addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  if (b.dataset.v === 'auto') localStorage.removeItem('camMode'); else localStorage.setItem('camMode', b.dataset.v);
+  renderSettings();
+});
+$('setAi').onchange = e => { aiOn = e.target.checked; localStorage.setItem('ai', aiOn ? '1' : '0'); renderAiBtn(); };
+$('setAutoDel').onchange = e => localStorage.setItem('autoDel', e.target.checked ? '1' : '0');
 
 // ======================================================= Başlanğıc
 history.replaceState(null, '');
