@@ -1,7 +1,7 @@
 // Oflayn işləmək üçün tətbiq faylları keşlənir
-const CACHE = 'skaner-v1';
+const CACHE = 'skaner-v2';
 const FILES = [
-  './', 'index.html', 'css/style.css', 'js/app.js', 'js/scanner.js', 'js/pdf.js', 'js/store.js',
+  './', 'index.html', 'css/style.css', 'js/app.js', 'js/scanner.js', 'js/pdf.js', 'js/store.js', 'js/detect-worker.js',
   'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
 ];
 

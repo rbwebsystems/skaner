@@ -137,14 +137,26 @@ export function defaultQuad(w, h, inset = 0.06) {
 
 // Ən böyük bəzi işıqlı (kağız) sahəni tapır və onun 4 küncünü qaytarır.
 // Nəticə: { quad: [tl,tr,br,bl], found: boolean } — koordinatlar mənbə ölçüsündə.
+export const DETECT_SIZE = 320;
+
+export function detectSize(W, H) {
+  const S = DETECT_SIZE / Math.max(W, H);
+  return { w: Math.max(8, Math.round(W * S)), h: Math.max(8, Math.round(H * S)) };
+}
+
 export function detectDocument(src) {
   const W = src.videoWidth || src.width, H = src.videoHeight || src.height;
-  const S = 320 / Math.max(W, H);
-  const w = Math.max(8, Math.round(W * S)), h = Math.max(8, Math.round(H * S));
+  const { w, h } = detectSize(W, H);
   const c = makeCanvas(w, h);
   const g = ctx2d(c);
   g.drawImage(src, 0, 0, w, h);
-  const d = g.getImageData(0, 0, w, h).data;
+  return detectCore(g.getImageData(0, 0, w, h).data, w, h, W, H);
+}
+
+// DOM-suz əsas alqoritm (Web Worker-də də işləyir).
+// d: w×h RGBA kiçildilmiş şəkil, W×H: əsl ölçü
+export function detectCore(d, w, h, W, H) {
+  const S = w / W;
   const N = w * h;
 
   // Kağız adətən həm parlaq, həm də az rəngli olur
@@ -258,7 +270,7 @@ export function warp(src, quad) {
   const [tl, tr, br, bl] = quad;
   let W = Math.max(dist(tl, tr), dist(bl, br));
   let H = Math.max(dist(tl, bl), dist(tr, br));
-  const s = Math.min(1, MAX_OUT / Math.max(W, H));
+  const s = Math.min(2, MAX_OUT / Math.max(W, H));
   W = Math.max(1, Math.round(W * s)); H = Math.max(1, Math.round(H * s));
 
   const h = homography(
@@ -344,94 +356,89 @@ function estimateBackground(src) {
 }
 
 const clamp = v => (v < 0 ? 0 : v > 255 ? 255 : v);
+const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 
 export const MODES = [
   { id: 'auto', name: 'Avto' },
+  { id: 'text', name: 'Mətn' },
   { id: 'bw', name: 'Ağ-qara' },
   { id: 'gray', name: 'Boz' },
   { id: 'original', name: 'Orijinal' },
 ];
+
+function percentile(arr, p) {
+  const hist = new Uint32Array(256);
+  for (let i = 0; i < arr.length; i++) { const v = arr[i]; hist[v < 0 ? 0 : v > 255 ? 255 : v | 0]++; }
+  const target = arr.length * p;
+  let acc = 0;
+  for (let i = 0; i < 256; i++) { acc += hist[i]; if (acc >= target) return i; }
+  return 255;
+}
+
+// Rejim parametrləri
+const PRESETS = {
+  auto: { color: true, sat: 1.3, gamma: 1.32, sharp: 0.9, white: [200, 238], inkCap: 105 },
+  text: { color: false, gamma: 1.6, sharp: 1.2, white: [185, 225], inkCap: 135 },
+  gray: { color: false, gamma: 1.15, sharp: 0.8, white: [215, 245], inkCap: 90 },
+  bw: { color: false, gamma: 1.4, sharp: 1.0, white: [185, 225], inkCap: 135, bw: true },
+};
 
 export function enhance(src, mode = 'auto') {
   const W = src.width, H = src.height;
   const out = makeCanvas(W, H);
   const og = ctx2d(out);
   if (mode === 'original') { og.drawImage(src, 0, 0); return out; }
+  const P = PRESETS[mode] || PRESETS.auto;
 
   const sd = ctx2d(src).getImageData(0, 0, W, H).data;
   const bg = estimateBackground(src);
-  const od = og.createImageData(W, H);
-  const o = od.data;
   const N = W * H;
 
-  if (mode === 'auto') {
-    // Hər kanalı fona böl -> kölgə və ləkə yox olur, kağız ağ olur
-    const lo = 25, hi = 232;
-    for (let i = 0, j = 0; i < N; i++, j += 4) {
-      let r = (sd[j] / Math.max(bg[j], 30)) * 255;
-      let g = (sd[j + 1] / Math.max(bg[j + 1], 30)) * 255;
-      let b = (sd[j + 2] / Math.max(bg[j + 2], 30)) * 255;
-      r = (r - lo) * 255 / (hi - lo); g = (g - lo) * 255 / (hi - lo); b = (b - lo) * 255 / (hi - lo);
-      // Doymanı bir az artır (möhür, imza rəngli qalsın)
-      const l = 0.299 * r + 0.587 * g + 0.114 * b;
-      r = l + (r - l) * 1.3; g = l + (g - l) * 1.3; b = l + (b - l) * 1.3;
-      // Mətni bir az tündləşdir
-      const f = l < 255 ? Math.pow(Math.max(0, l) / 255, 1.25) * 255 / Math.max(l, 1) : 1;
-      o[j] = clamp(r * f); o[j + 1] = clamp(g * f); o[j + 2] = clamp(b * f); o[j + 3] = 255;
-    }
-    og.putImageData(od, 0, 0);
-    return sharpen(out, 0.45);
-  }
-
-  // Boz / ağ-qara: parlaqlığı normallaşdır
-  const gray = new Float32Array(N);
+  // 1) İşıqlanmanı bərabərləşdir: hər piksel / kağızın yerli rəngi -> kölgə və ləkə yox olur
+  const Y = new Float32Array(N);
   for (let i = 0, j = 0; i < N; i++, j += 4) {
-    const l = 0.299 * sd[j] + 0.587 * sd[j + 1] + 0.114 * sd[j + 2];
-    const lb = 0.299 * bg[j] + 0.587 * bg[j + 1] + 0.114 * bg[j + 2];
-    gray[i] = (l / Math.max(lb, 30)) * 255;
+    const r = sd[j] / Math.max(bg[j], 24), g = sd[j + 1] / Math.max(bg[j + 1], 24), b = sd[j + 2] / Math.max(bg[j + 2], 24);
+    Y[i] = (0.299 * r + 0.587 * g + 0.114 * b) * 255;
   }
 
-  if (mode === 'gray') {
-    const lo = 30, hi = 230;
-    for (let i = 0, j = 0; i < N; i++, j += 4) {
-      let v = (gray[i] - lo) * 255 / (hi - lo);
-      v = clamp(v);
-      v = Math.pow(v / 255, 1.2) * 255;
-      o[j] = o[j + 1] = o[j + 2] = v; o[j + 3] = 255;
-    }
-    og.putImageData(od, 0, 0);
-    return sharpen(out, 0.4);
-  }
-
-  // Ağ-qara: yumşaq kənarlı hədd (hamar hərflər)
-  const t0 = 150, t1 = 215;
-  for (let i = 0, j = 0; i < N; i++, j += 4) {
-    let t = (gray[i] - t0) / (t1 - t0);
+  // 2) Avtomatik səviyyələr: ən tünd mürəkkəb -> qara, kağız -> ağ
+  const lo = Math.min(percentile(Y, 0.004), P.inkCap);
+  const hi = Math.max(lo + 60, Math.min(250, percentile(Y, 0.6)) - 6);
+  const inv = 1 / (hi - lo);
+  const Y1 = new Float32Array(N);
+  for (let i = 0; i < N; i++) {
+    let t = (Y[i] - lo) * inv;
     t = t < 0 ? 0 : t > 1 ? 1 : t;
-    const v = t * t * (3 - 2 * t) * 255;
-    o[j] = o[j + 1] = o[j + 2] = v; o[j + 3] = 255;
+    Y1[i] = Math.pow(t, P.gamma) * 255;          // orta tonları tündləşdir -> mətn qalınlaşır
+  }
+
+  // 3) Kəskinləşdirmə (unsharp mask, ~1.5px) — hərf kənarları aydın olur, səs-küy az artır
+  const blur = boxBlurGray(boxBlurGray(Y1, W, H, 1), W, H, 1);
+  for (let i = 0; i < N; i++) Y1[i] += P.sharp * (Y1[i] - blur[i]);
+
+  const od = og.createImageData(W, H);
+  const o = od.data;
+  const [w0, w1] = P.white;
+  for (let i = 0, j = 0; i < N; i++, j += 4) {
+    let v = Y1[i];
+    // 4) Kağızı tam ağart (dənəvərlik, qalıq ləkə, zəif kölgə yox olur)
+    const t = smooth(w0, w1, v);
+    v = v + (255 - v) * t;
+    if (P.bw) {
+      v = smooth(110, 175, v) * 255;
+      o[j] = o[j + 1] = o[j + 2] = v;
+    } else if (P.color) {
+      // Rəngi saxla (möhür, imza): xrominans normallaşdırılmış şəkildən, kağızda isə sıfır
+      const r = sd[j] / Math.max(bg[j], 24) * 255, g = sd[j + 1] / Math.max(bg[j + 1], 24) * 255, b = sd[j + 2] / Math.max(bg[j + 2], 24) * 255;
+      const k = P.sat * (1 - t);
+      o[j] = clamp(v + (r - Y[i]) * k);
+      o[j + 1] = clamp(v + (g - Y[i]) * k);
+      o[j + 2] = clamp(v + (b - Y[i]) * k);
+    } else {
+      o[j] = o[j + 1] = o[j + 2] = clamp(v);
+    }
+    o[j + 3] = 255;
   }
   og.putImageData(od, 0, 0);
   return out;
-}
-
-function sharpen(c, amount) {
-  const W = c.width, H = c.height;
-  const g = ctx2d(c);
-  const id = g.getImageData(0, 0, W, H);
-  const s = id.data;
-  const src = new Uint8ClampedArray(s);
-  const row = W * 4;
-  for (let y = 1; y < H - 1; y++) {
-    for (let x = 1; x < W - 1; x++) {
-      const i = y * row + x * 4;
-      for (let ch = 0; ch < 3; ch++) {
-        const k = i + ch;
-        const lap = 4 * src[k] - src[k - 4] - src[k + 4] - src[k - row] - src[k + row];
-        s[k] = src[k] + amount * lap;
-      }
-    }
-  }
-  g.putImageData(id, 0, 0);
-  return c;
 }

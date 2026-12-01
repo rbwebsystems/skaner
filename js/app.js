@@ -1,5 +1,5 @@
 import {
-  loadToCanvas, canvasFromSource, detectDocument, defaultQuad, warp, enhance,
+  loadToCanvas, canvasFromSource, detectDocument, detectSize, defaultQuad, warp, enhance,
   rotateCanvas, canvasToBlob, makeCanvas, MODES,
 } from './scanner.js';
 import { buildPdf } from './pdf.js';
@@ -158,53 +158,123 @@ function videoRect() {
   return { x: (stage.width - w) / 2, y: (stage.height - h) / 2, w, h, s };
 }
 
-function startDetect() {
-  stopDetect();
-  smoothQuad = null;
-  detectTimer = setInterval(() => {
-    if (current !== 'camera' || video.readyState < 2) return;
-    const r = videoRect();
-    if (!r) return;
-    const dpr = window.devicePixelRatio || 1;
-    if (overlay.width !== Math.round(r.w * dpr)) {
-      overlay.width = Math.round(r.w * dpr); overlay.height = Math.round(r.h * dpr);
-    }
-    Object.assign(overlay.style, { left: r.x + 'px', top: r.y + 'px', width: r.w + 'px', height: r.h + 'px' });
-    const g = overlay.getContext('2d');
-    g.clearRect(0, 0, overlay.width, overlay.height);
-    const res = detectDocument(video);
-    const hint = $('camHint');
-    if (!res.found) {
-      smoothQuad = null;
-      hint.textContent = 'Sənədi kadra yerləşdirin';
-      hint.classList.remove('ok');
+// ---- Canlı aşkarlama: ağır iş Web Worker-də, çərçivə isə requestAnimationFrame ilə hamar çəkilir
+let detector = null;          // Worker | false (dəstəklənmir)
+let detectBusy = false, detectStarted = 0, lastMainDetect = 0, lastFound = 0;
+let targetQuad = null, drawnQuad = null, drawAlpha = 0, rafId = 0;
+
+function getDetector() {
+  if (detector !== null) return detector;
+  try {
+    if (typeof OffscreenCanvas === 'undefined' || !window.createImageBitmap) throw new Error('no offscreen');
+    detector = new Worker('js/detect-worker.js', { type: 'module' });
+    detector.onmessage = e => onDetect(e.data);
+    detector.onerror = () => { detector.terminate(); detector = false; detectBusy = false; };
+  } catch { detector = false; }
+  return detector;
+}
+
+async function detectTick() {
+  if (current !== 'camera' || video.readyState < 2) return;
+  const now = performance.now();
+  if (detectBusy && now - detectStarted < 2000) return;
+  const W = video.videoWidth, H = video.videoHeight;
+  if (!W || !H) return;
+  const wk = getDetector();
+  detectBusy = true;
+  detectStarted = now;
+  if (wk) {
+    try {
+      const { w, h } = detectSize(W, H);
+      let bmp;
+      try { bmp = await createImageBitmap(video, { resizeWidth: w, resizeHeight: h, resizeQuality: 'low' }); }
+      catch { bmp = await createImageBitmap(video); }
+      wk.postMessage({ bitmap: bmp, W, H }, [bmp]);
       return;
+    } catch (e) {
+      console.warn('worker detect:', e);
+      detector = false;
     }
+  }
+  // Ehtiyat yol: əsas axında, amma seyrək
+  if (now - lastMainDetect < 400) { detectBusy = false; return; }
+  lastMainDetect = now;
+  onDetect(detectDocument(video));
+}
+
+function onDetect(r) {
+  detectBusy = false;
+  if (current !== 'camera') return;
+  if (r.error) { detector = false; return; }
+  const hint = $('camHint');
+  const now = performance.now();
+  if (r.found) {
+    lastFound = now;
+    targetQuad = r.quad;
     hint.textContent = 'Sənəd tapıldı — çəkin';
     hint.classList.add('ok');
-    smoothQuad = smoothQuad
-      ? smoothQuad.map((p, i) => ({ x: p.x * 0.5 + res.quad[i].x * 0.5, y: p.y * 0.5 + res.quad[i].y * 0.5 }))
-      : res.quad;
-    const k = r.s * dpr;
-    g.beginPath();
-    smoothQuad.forEach((p, i) => (i ? g.lineTo(p.x * k, p.y * k) : g.moveTo(p.x * k, p.y * k)));
-    g.closePath();
-    g.fillStyle = 'rgba(20,184,166,.22)';
-    g.fill();
-    g.lineWidth = 3 * dpr;
-    g.strokeStyle = '#14b8a6';
-    g.stroke();
-  }, 300);
+  } else if (now - lastFound > 700) {   // qısa itkilərdə yanıb-sönməsin
+    targetQuad = null;
+    hint.textContent = 'Sənədi kadra yerləşdirin';
+    hint.classList.remove('ok');
+  }
+}
+
+function drawOverlay() {
+  rafId = requestAnimationFrame(drawOverlay);
+  const r = videoRect();
+  if (!r) return;
+  const dpr = window.devicePixelRatio || 1;
+  const cw = Math.round(r.w * dpr), ch = Math.round(r.h * dpr);
+  if (overlay.width !== cw || overlay.height !== ch) {
+    overlay.width = cw; overlay.height = ch;
+    Object.assign(overlay.style, { left: r.x + 'px', top: r.y + 'px', width: r.w + 'px', height: r.h + 'px' });
+  }
+  if (targetQuad) {
+    drawnQuad = drawnQuad
+      ? drawnQuad.map((p, i) => ({ x: p.x + (targetQuad[i].x - p.x) * 0.3, y: p.y + (targetQuad[i].y - p.y) * 0.3 }))
+      : targetQuad.map(p => ({ ...p }));
+    drawAlpha = Math.min(1, drawAlpha + 0.15);
+  } else {
+    drawAlpha = Math.max(0, drawAlpha - 0.1);
+    if (!drawAlpha) drawnQuad = null;
+  }
+  const g = overlay.getContext('2d');
+  g.clearRect(0, 0, cw, ch);
+  if (!drawnQuad || !drawAlpha) return;
+  const k = r.s * dpr;
+  g.globalAlpha = drawAlpha;
+  g.beginPath();
+  drawnQuad.forEach((p, i) => (i ? g.lineTo(p.x * k, p.y * k) : g.moveTo(p.x * k, p.y * k)));
+  g.closePath();
+  g.fillStyle = 'rgba(20,184,166,.2)';
+  g.fill();
+  g.lineWidth = 3 * dpr;
+  g.lineJoin = 'round';
+  g.strokeStyle = '#14b8a6';
+  g.stroke();
+  g.globalAlpha = 1;
+}
+
+function startDetect() {
+  stopDetect();
+  targetQuad = drawnQuad = null;
+  drawAlpha = 0;
+  detectBusy = false;
+  detectTimer = setInterval(detectTick, 150);
+  rafId = requestAnimationFrame(drawOverlay);
 }
 
 function stopDetect() {
   clearInterval(detectTimer);
   detectTimer = null;
+  cancelAnimationFrame(rafId);
   overlay.getContext('2d').clearRect(0, 0, overlay.width, overlay.height);
 }
 
 $('camClose').onclick = closeCamera;
 $('camDone').onclick = closeCamera;
+$('camHd').onclick = () => { stopStream(); show('home'); $('nativeCam').click(); };
 $('camGallery').onclick = () => { stopStream(); show('home'); $('fileInput').click(); };
 
 $('camTorch').onclick = async () => {
@@ -229,7 +299,7 @@ $('camShot').onclick = async () => {
   if ('ImageCapture' in window) {
     try {
       busy(true);
-      const blob = await withTimeout(new ImageCapture(track).takePhoto(), 4000);
+      const blob = await withTimeout(new ImageCapture(track).takePhoto(), 3000);
       let c = await loadToCanvas(blob);
       // Bəzi cihazlarda foto videodan fərqli istiqamətdə gəlir
       const vPortrait = video.videoHeight > video.videoWidth;
@@ -482,7 +552,7 @@ $('fRotate').onclick = async () => {
 async function savePage(page, warpedCanvas, processedCanvas, mode) {
   const [warped, processed] = await Promise.all([
     canvasToBlob(warpedCanvas, 'image/jpeg', 0.92),
-    canvasToBlob(processedCanvas, 'image/jpeg', 0.9),
+    canvasToBlob(processedCanvas, 'image/jpeg', 0.93),
   ]);
   const p = page || { id: uid(), order: Date.now() + Math.random() };
   Object.assign(p, { warped, processed, mode, w: processedCanvas.width, h: processedCanvas.height });
@@ -553,9 +623,9 @@ $('fDelete').onclick = async () => {
 
 // ======================================================= PDF
 const QUALITY = {
-  small: { max: 1240, q: 0.6 },
-  normal: { max: 1754, q: 0.75 },
-  high: { max: 2480, q: 0.88 },
+  small: { max: 1400, q: 0.68 },
+  normal: { max: 2000, q: 0.82 },
+  high: { max: 2480, q: 0.92 },
 };
 let quality = 'normal';
 let pdfCache = null; // { key, blob }
