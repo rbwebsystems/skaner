@@ -982,8 +982,29 @@ export function enhance(src, mode = 'auto') {
     }
     o[j + 3] = 255;
   }
+  cleanEdges(o, W, H);
   og.putImageData(od, 0, 0);
   return out;
+}
+
+// Kənar zolaqlarını təmizlə: kəsimə düşmüş kağız kənarı, masa zolağı, kənar kölgə xətti.
+// Yalnız səhifənin ən kənarındakı nazik hissəyə toxunur — sənədin məzmunu (adətən ≥5% boşluqdan sonra) qorunur.
+function cleanEdges(o, W, H) {
+  const m = Math.min(W, H);
+  const always = Math.max(2, Math.round(m * 0.006));   // ən kənar ~0.6%: həmişə ağ
+  const band = Math.max(always, Math.round(m * 0.025)); // ~2.5%: yalnız xətt/zolaq kimi tünd sətirlər
+  const whiteRow = y => { for (let x = 0, j = y * W * 4; x < W; x++, j += 4) o[j] = o[j + 1] = o[j + 2] = 255; };
+  const whiteCol = x => { for (let y = 0, j = x * 4; y < H; y++, j += W * 4) o[j] = o[j + 1] = o[j + 2] = 255; };
+  const darkRow = y => { let n = 0; for (let x = 0, j = y * W * 4; x < W; x++, j += 4) if (o[j] + o[j + 1] + o[j + 2] < 384) n++; return n / W; };
+  const darkCol = x => { let n = 0; for (let y = 0, j = x * 4; y < H; y++, j += W * 4) if (o[j] + o[j + 1] + o[j + 2] < 384) n++; return n / H; };
+  for (let k = 0; k < band; k++) {
+    const top = k, bot = H - 1 - k, left = k, right = W - 1 - k;
+    // Mətn sətri sətrin çox hissəsini tutmur (<30%); kağız kənarı/masa zolağı isə tutur
+    if (k < always || darkRow(top) > 0.3) whiteRow(top);
+    if (k < always || darkRow(bot) > 0.3) whiteRow(bot);
+    if (k < always || darkCol(left) > 0.3) whiteCol(left);
+    if (k < always || darkCol(right) > 0.3) whiteCol(right);
+  }
 }
 
 // ---------------------------------------------------------------- Mətn sətirlərini düzləşdirmə
