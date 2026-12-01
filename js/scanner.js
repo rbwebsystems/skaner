@@ -135,8 +135,13 @@ export function defaultQuad(w, h, inset = 0.06) {
   ];
 }
 
-// Ən böyük bəzi işıqlı (kağız) sahəni tapır və onun 4 küncünü qaytarır.
-// Nəticə: { quad: [tl,tr,br,bl], found: boolean } — koordinatlar mənbə ölçüsündə.
+// Sənəd aşkarlayıcı (v2): bir neçə üsulla dördbucaqlı namizədlər tapılır,
+// hər biri kənarlar boyunca "kənar dəstəyi" ilə qiymətləndirilir, ən yaxşısı küncləri
+// kənarlara yapışdırmaqla dəqiqləşdirilir.
+//   1) Hough xətləri: güclü düz kənarlardan 2 üfüqi + 2 şaquli xətt kombinasiyaları
+//   2) Bölgə: ən böyük işıqlı/az rəngli (kağız) sahə
+// Nəticə: { quad: [tl,tr,br,bl], found, score } — koordinatlar mənbə ölçüsündə.
+
 export const DETECT_SIZE = 320;
 
 export function detectSize(W, H) {
@@ -144,22 +149,204 @@ export function detectSize(W, H) {
   return { w: Math.max(8, Math.round(W * S)), h: Math.max(8, Math.round(H * S)) };
 }
 
-export function detectDocument(src) {
+export function detectDocument(src, precise = false) {
   const W = src.videoWidth || src.width, H = src.videoHeight || src.height;
   const { w, h } = detectSize(W, H);
   const c = makeCanvas(w, h);
   const g = ctx2d(c);
+  g.imageSmoothingQuality = 'medium';
   g.drawImage(src, 0, 0, w, h);
-  return detectCore(g.getImageData(0, 0, w, h).data, w, h, W, H);
+  const res = detectCore(g.getImageData(0, 0, w, h).data, w, h, W, H);
+  if (!precise || !res.found) return res;
+
+  // Dəqiq rejim: küncləri daha böyük şəkildə (≈1000px) kənarlara yapışdır
+  const S2 = Math.min(1, 1000 / Math.max(W, H));
+  const w2 = Math.round(W * S2), h2 = Math.round(H * S2);
+  const c2 = makeCanvas(w2, h2);
+  const g2 = ctx2d(c2);
+  g2.imageSmoothingQuality = 'high';
+  g2.drawImage(src, 0, 0, w2, h2);
+  const E = edgeMap(g2.getImageData(0, 0, w2, h2).data, w2, h2);
+  let q = res.quad.map(p => ({ x: p.x * S2, y: p.y * S2 }));
+  q = refine(q, E, [4, 2, 1]);
+  return { quad: clampQuad(q.map(p => ({ x: p.x / S2, y: p.y / S2 })), W, H), found: true, score: res.score };
 }
 
-// DOM-suz əsas alqoritm (Web Worker-də də işləyir).
-// d: w×h RGBA kiçildilmiş şəkil, W×H: əsl ölçü
-export function detectCore(d, w, h, W, H) {
-  const S = w / W;
+// ---- Kənar xəritəsi: Sobel (parlaqlıq + "kağızlıq" kanalı), istiqamət və hədd
+function edgeMap(d, w, h) {
   const N = w * h;
+  const lum = new Float32Array(N), pap = new Float32Array(N);
+  for (let i = 0, j = 0; i < N; i++, j += 4) {
+    const r = d[j], g = d[j + 1], b = d[j + 2];
+    const mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
+    const mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
+    lum[i] = 0.299 * r + 0.587 * g + 0.114 * b;
+    pap[i] = mx - mn;                         // doyma: rəngli masa / ağ kağız fərqi
+  }
+  const L = boxBlurGray(boxBlurGray(lum, w, h, 1), w, h, 1);
+  const P = boxBlurGray(boxBlurGray(pap, w, h, 1), w, h, 1);
+  const mag = new Float32Array(N), gx = new Float32Array(N), gy = new Float32Array(N);
+  for (let y = 1; y < h - 1; y++) {
+    for (let x = 1; x < w - 1; x++) {
+      const i = y * w + x;
+      let ax = (L[i - w + 1] + 2 * L[i + 1] + L[i + w + 1]) - (L[i - w - 1] + 2 * L[i - 1] + L[i + w - 1]);
+      let ay = (L[i + w - 1] + 2 * L[i + w] + L[i + w + 1]) - (L[i - w - 1] + 2 * L[i - w] + L[i - w + 1]);
+      const bx = (P[i - w + 1] + 2 * P[i + 1] + P[i + w + 1]) - (P[i - w - 1] + 2 * P[i - 1] + P[i + w - 1]);
+      const by = (P[i + w - 1] + 2 * P[i + w] + P[i + w + 1]) - (P[i - w - 1] + 2 * P[i - w] + P[i - w + 1]);
+      if (bx * bx + by * by > ax * ax + ay * ay) { ax = bx; ay = by; }
+      gx[i] = ax; gy[i] = ay;
+      mag[i] = Math.sqrt(ax * ax + ay * ay);
+    }
+  }
+  // Hədd: güclü kənarların paylanmasına görə, amma zəif (ağ-üstündə-ağ) kənarları da tutsun
+  let mmax = 0;
+  for (let i = 0; i < N; i++) if (mag[i] > mmax) mmax = mag[i];
+  const bins = 512, hist = new Uint32Array(bins), k = (bins - 1) / (mmax || 1);
+  for (let i = 0; i < N; i++) hist[(mag[i] * k) | 0]++;
+  let acc = 0, p90 = mmax;
+  for (let b = 0; b < bins; b++) { acc += hist[b]; if (acc >= N * 0.9) { p90 = b / k; break; } }
+  const thr = Math.min(70, Math.max(12, p90 * 0.5));
+  return { w, h, mag, gx, gy, thr, L, P };
+}
 
-  // Kağız adətən həm parlaq, həm də az rəngli olur
+// ---- Bir dördbucaqlının "kənar dəstəyi": tərəflər boyunca uyğun istiqamətli güclü kənar varmı?
+function scoreQuad(q, E) {
+  const { w, h, mag, gx, gy, thr, L, P } = E;
+  const off = Math.max(3, Math.round(Math.max(w, h) / 100));
+  const sides = [], pols = [];
+  for (let s = 0; s < 4; s++) {
+    const a = q[s], b = q[(s + 1) % 4];
+    const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy);
+    if (len < 8) return 0;
+    const nx = -dy / len, ny = dx / len;          // saat əqrəbi sırasında içəriyə baxır
+    const n = Math.max(10, Math.min(120, Math.round(len / 2)));
+    let hit = 0, cnt = 0, pol = 0;
+    for (let t = 0; t < n; t++) {
+      const f = 0.06 + 0.88 * (t + 0.5) / n;      // künclərin yaxınlığını atla
+      const px = a.x + dx * f, py = a.y + dy * f;
+      // Şəkil kənarında (sənəd kadrdan kənara çıxır) — qismən xal
+      if (px < 2 || py < 2 || px > w - 3 || py > h - 3) { hit += 0.35; cnt++; continue; }
+      let best = 0;
+      for (let o = -2; o <= 2; o++) {
+        const xi = Math.round(px + nx * o), yi = Math.round(py + ny * o);
+        if (xi < 1 || yi < 1 || xi >= w - 1 || yi >= h - 1) continue;
+        const i = yi * w + xi, m = mag[i];
+        if (m < thr) continue;
+        const al = Math.abs(gx[i] * nx + gy[i] * ny) / (m || 1);   // istiqamət uyğunluğu
+        if (al > 0.8) { const v = Math.min(1, m / (thr * 1.2)) * al; if (v > best) best = v; }
+      }
+      // Pillə testi: əsl kənarda iki tərəf fərqlənir, nazik xətdə (cədvəl, alt xətt) isə yox
+      const x1 = Math.round(px + nx * off), y1 = Math.round(py + ny * off);
+      const x2 = Math.round(px - nx * off), y2 = Math.round(py - ny * off);
+      if (x1 >= 0 && y1 >= 0 && x1 < w && y1 < h && x2 >= 0 && y2 >= 0 && x2 < w && y2 < h) {
+        const i1 = y1 * w + x1, i2 = y2 * w + x2;
+        const dL = L[i1] - L[i2];
+        pol += dL;
+        if (best > 0) best *= Math.min(1, Math.max(Math.abs(dL), Math.abs(P[i1] - P[i2])) / 10);
+      }
+      hit += best; cnt++;
+    }
+    sides.push(hit / cnt);
+    pols.push(pol / cnt);
+  }
+  // Qütblülük: sənədin bütün tərəflərində içəri xaricdən eyni istiqamətdə fərqlənməlidir
+  const major = Math.sign(pols.reduce((x, y) => x + y, 0));
+  let sum = 0, minSide = 1;
+  for (let s = 0; s < 4; s++) {
+    let sc = sides[s];
+    if (major && Math.abs(pols[s]) > 3 && Math.sign(pols[s]) !== major) sc *= 0.4;
+    sum += sc;
+    if (sc < minSide) minSide = sc;
+  }
+  return 0.55 * (sum / 4) + 0.45 * minSide;
+}
+
+function quadOK(q, w, h) {
+  if (!isConvex(q)) return false;
+  const m = 0.03 * Math.max(w, h);
+  for (const p of q) if (p.x < -m || p.y < -m || p.x > w + m || p.y > h + m) return false;
+  const area = quadArea(q);
+  if (area < w * h * 0.12 || area > w * h * 0.995) return false;
+  // Çox iti bucaqlar olmasın
+  for (let i = 0; i < 4; i++) {
+    const a = q[(i + 3) % 4], b = q[i], c = q[(i + 1) % 4];
+    const v1x = a.x - b.x, v1y = a.y - b.y, v2x = c.x - b.x, v2y = c.y - b.y;
+    const cos = (v1x * v2x + v1y * v2y) / (Math.hypot(v1x, v1y) * Math.hypot(v2x, v2y));
+    if (Math.abs(cos) > 0.6) return false;      // ~53°–127° arası
+  }
+  return true;
+}
+
+function orderQuad(pts) {
+  const cx = pts.reduce((s, p) => s + p.x, 0) / 4, cy = pts.reduce((s, p) => s + p.y, 0) / 4;
+  const sorted = pts.slice().sort((a, b) => Math.atan2(a.y - cy, a.x - cx) - Math.atan2(b.y - cy, b.x - cx));
+  // atan2 sırası: sol-yuxarıdan saat əqrəbi ilə (ekran koordinatlarında)
+  let start = 0, best = Infinity;
+  sorted.forEach((p, i) => { if (p.x + p.y < best) { best = p.x + p.y; start = i; } });
+  return [0, 1, 2, 3].map(k => sorted[(start + k) % 4]);
+}
+
+function clampQuad(q, W, H) {
+  return q.map(p => ({ x: Math.min(W, Math.max(0, p.x)), y: Math.min(H, Math.max(0, p.y)) }));
+}
+
+// ---- Hough xətləri
+function houghLines(E, maxLines = 24) {
+  const { w, h, mag, gx, gy, thr } = E;
+  const T = 180, D = Math.ceil(Math.hypot(w, h)), R = 2 * D + 1;
+  const acc = new Float32Array(T * R);
+  const cs = new Float32Array(T), sn = new Float32Array(T);
+  for (let t = 0; t < T; t++) { cs[t] = Math.cos(t * Math.PI / T); sn[t] = Math.sin(t * Math.PI / T); }
+  for (let y = 1; y < h - 1; y++) {
+    for (let x = 1; x < w - 1; x++) {
+      const i = y * w + x, m = mag[i];
+      if (m < thr) continue;
+      // Qeyri-maksimum basdırma (incə kənarlar)
+      const ux = gx[i] / m, uy = gy[i] / m;
+      const ox = Math.round(ux), oy = Math.round(uy);
+      if (mag[i + oy * w + ox] > m || mag[i - oy * w - ox] > m) continue;
+      let th = Math.atan2(gy[i], gx[i]);
+      if (th < 0) th += Math.PI;
+      const tc = Math.round(th * T / Math.PI);
+      const wgt = Math.min(2, m / thr);
+      for (let dt = -6; dt <= 6; dt++) {
+        let t = tc + dt;
+        if (t < 0) t += T; else if (t >= T) t -= T;
+        const rho = Math.round(x * cs[t] + y * sn[t]) + D;
+        acc[t * R + rho] += wgt;
+      }
+    }
+  }
+  // Ən güclü zirvələr (yaxın olanları basdır)
+  const lines = [];
+  const minVotes = Math.min(w, h) * 0.15;
+  for (let k = 0; k < maxLines; k++) {
+    let bi = -1, bv = minVotes;
+    for (let i = 0; i < acc.length; i++) if (acc[i] > bv) { bv = acc[i]; bi = i; }
+    if (bi < 0) break;
+    const t = (bi / R) | 0, r = (bi % R) - D;
+    lines.push({ c: cs[t], s: sn[t], r, v: bv });
+    for (let dt = -3; dt <= 3; dt++) {
+      let tt = t + dt, rr = r;
+      if (tt < 0) { tt += T; rr = -r; } else if (tt >= T) { tt -= T; rr = -r; }
+      for (let dr = -4; dr <= 4; dr++) {
+        const ri = rr + dr + D;
+        if (ri >= 0 && ri < R) acc[tt * R + ri] = 0;
+      }
+    }
+  }
+  return lines;
+}
+
+function intersect(a, b) {
+  const det = a.c * b.s - a.s * b.c;
+  if (Math.abs(det) < 1e-3) return null;
+  return { x: (a.r * b.s - a.s * b.r) / det, y: (a.c * b.r - a.r * b.c) / det };
+}
+
+// ---- Bölgə üsulu: ən böyük parlaq, az rəngli sahənin ekstremal nöqtələri
+function regionQuad(d, w, h) {
+  const N = w * h;
   const gray = new Float32Array(N);
   for (let i = 0, j = 0; i < N; i++, j += 4) {
     const r = d[j], gg = d[j + 1], b = d[j + 2];
@@ -170,20 +357,12 @@ export function detectCore(d, w, h, W, H) {
   const g8 = new Uint8Array(N);
   for (let i = 0; i < N; i++) g8[i] = Math.min(255, bl[i]);
   const thr = otsu(g8);
-
-  const mask = new Uint8Array(N);
-  for (let i = 0; i < N; i++) mask[i] = g8[i] > thr ? 1 : 0;
-
-  // Nazik körpüləri qırmaq üçün eroziya (3x3)
   const er = new Uint8Array(N);
   for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
     const i = y * w + x;
-    er[i] = mask[i] & mask[i - 1] & mask[i + 1] & mask[i - w] & mask[i + w];
+    er[i] = (g8[i] > thr && g8[i - 1] > thr && g8[i + 1] > thr && g8[i - w] > thr && g8[i + w] > thr) ? 1 : 0;
   }
-
-  // Ən böyük əlaqəli komponent
-  const label = new Int32Array(N);
-  const stack = new Int32Array(N);
+  const label = new Int32Array(N), stack = new Int32Array(N);
   let bestLabel = 0, bestSize = 0, cur = 0;
   for (let s = 0; s < N; s++) {
     if (!er[s] || label[s]) continue;
@@ -200,34 +379,81 @@ export function detectCore(d, w, h, W, H) {
     }
     if (size > bestSize) { bestSize = size; bestLabel = cur; }
   }
-
-  const fallback = { quad: defaultQuad(W, H), found: false };
-  if (!bestLabel || bestSize < N * 0.08) return fallback;
-
-  // Künclər: müxtəlif istiqamətlərdə ən uzaq nöqtələr
-  let tl, tr, br, blc;
-  let mTL = Infinity, mTR = -Infinity, mBR = -Infinity, mBL = Infinity;
+  if (!bestLabel || bestSize < N * 0.08) return null;
+  let tl, tr, br, blc, mTL = Infinity, mTR = -Infinity, mBR = -Infinity, mBL = Infinity;
   for (let i = 0; i < N; i++) {
     if (label[i] !== bestLabel) continue;
-    const x = i % w, y = (i / w) | 0;
-    const s = x + y, df = x - y;
+    const x = i % w, y = (i / w) | 0, s = x + y, df = x - y;
     if (s < mTL) { mTL = s; tl = { x, y }; }
     if (s > mBR) { mBR = s; br = { x, y }; }
     if (df > mTR) { mTR = df; tr = { x, y }; }
     if (df < mBL) { mBL = df; blc = { x, y }; }
   }
-  // Eroziya ilə itirilən 1 pikseli geri qaytar və mənbə ölçüsünə keçir
-  const k = 1 / S;
-  const q = [
-    { x: (tl.x - 0.5) * k, y: (tl.y - 0.5) * k },
-    { x: (tr.x + 1.5) * k, y: (tr.y - 0.5) * k },
-    { x: (br.x + 1.5) * k, y: (br.y + 1.5) * k },
-    { x: (blc.x - 0.5) * k, y: (blc.y + 1.5) * k },
-  ].map(p => ({ x: Math.min(W, Math.max(0, p.x)), y: Math.min(H, Math.max(0, p.y)) }));
+  return [
+    { x: tl.x - 0.5, y: tl.y - 0.5 }, { x: tr.x + 1.5, y: tr.y - 0.5 },
+    { x: br.x + 1.5, y: br.y + 1.5 }, { x: blc.x - 0.5, y: blc.y + 1.5 },
+  ];
+}
 
-  const area = quadArea(q);
-  if (!isConvex(q) || area < W * H * 0.1 || area > W * H * 0.985) return fallback;
-  return { quad: q, found: true };
+// ---- Küncləri kənarlara yapışdır (koordinat-enişi)
+function refine(q, E, steps) {
+  let best = q.map(p => ({ ...p })), bs = scoreQuad(best, E);
+  for (const st of steps) {
+    for (let iter = 0; iter < 4; iter++) {
+      let improved = false;
+      for (let c = 0; c < 4; c++) {
+        const base = best[c];
+        let cand = null;
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+          if (!dx && !dy) continue;
+          const t = best.slice();
+          t[c] = { x: base.x + dx * st, y: base.y + dy * st };
+          if (!isConvex(t)) continue;
+          const s = scoreQuad(t, E);
+          if (s > bs + 1e-4) { bs = s; cand = t; }
+        }
+        if (cand) { best = cand; improved = true; }
+      }
+      if (!improved) break;
+    }
+  }
+  return best;
+}
+
+// DOM-suz əsas alqoritm (Web Worker-də də işləyir). d: w×h RGBA, W×H: əsl ölçü
+export function detectCore(d, w, h, W, H) {
+  const E = edgeMap(d, w, h);
+  const cands = [];
+
+  // 1) Hough xətlərindən
+  const lines = houghLines(E);
+  const hor = [], ver = [];
+  for (const l of lines) (Math.abs(l.s) > Math.abs(l.c) ? hor : ver).push(l);
+  const H8 = hor.slice(0, 9), V8 = ver.slice(0, 9);
+  for (let a = 0; a < H8.length; a++) for (let b = a + 1; b < H8.length; b++)
+    for (let c = 0; c < V8.length; c++) for (let e = c + 1; e < V8.length; e++) {
+      const p = [intersect(H8[a], V8[c]), intersect(H8[a], V8[e]), intersect(H8[b], V8[e]), intersect(H8[b], V8[c])];
+      if (p.some(x => !x)) continue;
+      const q = orderQuad(p);
+      if (quadOK(q, w, h)) cands.push(q);
+    }
+
+  // 2) Bölgə üsulundan
+  const rq = regionQuad(d, w, h);
+  if (rq && quadOK(rq, w, h)) cands.push(rq);
+
+  // Qiymətləndir: kənar dəstəyi × ölçü (böyük sənədə üstünlük)
+  let best = null, bestS = 0;
+  for (const q of cands) {
+    const qs = clampQuad(q, w - 1, h - 1);
+    const s = scoreQuad(qs, E) * (0.7 + 0.3 * Math.sqrt(quadArea(qs) / (w * h)));
+    if (s > bestS) { bestS = s; best = qs; }
+  }
+  if (!best || bestS < 0.3) return { quad: defaultQuad(W, H), found: false, score: bestS };
+
+  best = refine(best, E, [2, 1]);
+  const k = W / w;
+  return { quad: clampQuad(best.map(p => ({ x: p.x * k, y: p.y * k })), W, H), found: true, score: bestS };
 }
 
 // ---------------------------------------------------------------- Perspektiv düzəltmə

@@ -35,6 +35,7 @@ svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width:
 }
 .bar.dark { background: #000; }
 .bar h1 { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: .2px; }
+.bar h1 .ver { font-size: 12px; font-weight: 600; opacity: .7; margin-left: 4px; }
 .bar h2 { margin: 0; font-size: 16px; font-weight: 600; }
 .icon-btn { width: 44px; height: 44px; display: grid; place-items: center; border-radius: 50%; }
 .icon-btn.light { background: rgba(0,0,0,.35); color: #fff; }

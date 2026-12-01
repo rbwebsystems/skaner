@@ -286,7 +286,6 @@ $('camTorch').onclick = async () => {
   } catch { torchOn = false; }
 };
 
-const withTimeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), ms))]);
 
 $('camShot').onclick = async () => {
   if (!track || video.readyState < 2) return;
@@ -294,23 +293,9 @@ $('camShot').onclick = async () => {
   stage.classList.remove('flash'); void stage.offsetWidth; stage.classList.add('flash');
   navigator.vibrate?.(30);
 
-  // Kadrı dərhal götür (zəmanətli), sonra mümkünsə tam keyfiyyətli foto
-  let canvas = canvasFromSource(video);
-  if ('ImageCapture' in window) {
-    try {
-      busy(true);
-      const blob = await withTimeout(new ImageCapture(track).takePhoto(), 3000);
-      let c = await loadToCanvas(blob);
-      // Bəzi cihazlarda foto videodan fərqli istiqamətdə gəlir
-      const vPortrait = video.videoHeight > video.videoWidth;
-      if (vPortrait !== (c.height > c.width)) c = rotateCanvas(c, 1);
-      if (c.width * c.height > canvas.width * canvas.height) canvas = c;
-    } catch (e) {
-      console.warn('takePhoto:', e);
-    } finally {
-      busy(false);
-    }
-  }
+  // Kadrı dərhal video axınından götür (takePhoto bir çox Android-də görüntünü dondurur).
+  // Ən yüksək keyfiyyət üçün "HD" düyməsi telefonun öz kamerasını açır.
+  const canvas = canvasFromSource(video);
   stopDetect();
   openCrop(canvas, true);
 };
@@ -346,7 +331,7 @@ $('fileInput').onchange = async (e) => {
     try {
       await nextFrame();
       const src = await loadToCanvas(f);
-      const w = warp(src, detectDocument(src).quad);
+      const w = warp(src, detectDocument(src, true).quad);
       await savePage(null, w, enhance(w, 'auto'), 'auto');
       n++;
     } catch (err) { console.warn(err); }
@@ -361,7 +346,7 @@ let crop = null; // { src, quad, fromCamera, scale }
 const cropCanvas = $('cropCanvas'), cropSvg = $('cropSvg'), loupe = $('loupe');
 
 function openCrop(src, fromCamera) {
-  crop = { src, quad: detectDocument(src).quad, fromCamera, scale: 1 };
+  crop = { src, quad: detectDocument(src, true).quad, fromCamera, scale: 1 };
   show('crop');
   requestAnimationFrame(layoutCrop);
 }
@@ -464,7 +449,7 @@ $('cropRotate').onclick = () => {
   layoutCrop();
 };
 $('cropAuto').onclick = () => {
-  const r = detectDocument(crop.src);
+  const r = detectDocument(crop.src, true);
   crop.quad = r.quad;
   if (!r.found) toast('Sənəd avtomatik tapılmadı — küncləri əl ilə çəkin');
   renderQuad();
@@ -724,7 +709,22 @@ history.replaceState(null, '');
 loadPages();
 
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-  navigator.serviceWorker.register('sw.js').catch(e => console.warn('SW:', e));
+  const hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' })
+    .then(reg => {
+      // Tətbiq hər açılanda yeniləmə yoxlanılır
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') reg.update().catch(() => {});
+      });
+    })
+    .catch(e => console.warn('SW:', e));
+  // Yeni versiya aktivləşəndə səhifəni bir dəfə yenilə
+  let reloaded = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || reloaded || current !== 'home') return;
+    reloaded = true;
+    location.reload();
+  });
 }
 
 // Test üçün

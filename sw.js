@@ -1,5 +1,5 @@
 // Oflayn işləmək üçün tətbiq faylları keşlənir
-const CACHE = 'skaner-v2';
+const CACHE = 'skaner-v3';
 const FILES = [
   './', 'index.html', 'css/style.css', 'js/app.js', 'js/scanner.js', 'js/pdf.js', 'js/store.js', 'js/detect-worker.js',
   'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
@@ -19,7 +19,8 @@ self.addEventListener('activate', e => {
 self.addEventListener('fetch', e => {
   if (e.request.method !== 'GET' || new URL(e.request.url).origin !== location.origin) return;
   e.respondWith(
-    fetch(e.request)
+    // no-cache: brauzerin HTTP keşini keçib həmişə serverdən təzə versiyanı yoxla
+    fetch(e.request, { cache: 'no-cache' })
       .then(r => {
         if (r.ok) { const copy = r.clone(); caches.open(CACHE).then(c => c.put(e.request, copy)); }
         return r;
