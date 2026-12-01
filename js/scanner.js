@@ -523,7 +523,8 @@ function refine(q, E, steps) {
 }
 
 // DOM-suz əsas alqoritm (Web Worker-də də işləyir). d: w×h RGBA, W×H: əsl ölçü
-export function detectCore(d, w, h, W, H) {
+// prior: əvvəlki kadrda tapılmış çərçivə (əsl ölçüdə) — izləmə üçün ona üstünlük verilir
+export function detectCore(d, w, h, W, H, prior = null) {
   const E = edgeMap(d, w, h);
   const cands = [];
 
@@ -544,14 +545,28 @@ export function detectCore(d, w, h, W, H) {
   const rq = regionQuad(d, w, h);
   if (rq && quadOK(rq, w, h)) cands.push(rq);
 
+  // 3) Əvvəlki kadrın çərçivəsi (izləmə): kiçik hərəkətə uyğunlaşsın deyə əvvəlcə dəqiqləşdirilir
+  let pq = null;
+  if (prior) {
+    const k0 = w / W;
+    pq = clampQuad(prior.map(p => ({ x: p.x * k0, y: p.y * k0 })), w - 1, h - 1);
+    if (quadOK(pq, w, h)) { pq = refine(pq, E, [2, 1]); cands.push(pq); } else pq = null;
+  }
+
   // Qiymətləndir: kənar dəstəyi × ölçü (böyük sənədə üstünlük)
-  let best = null, bestS = 0;
+  let best = null, bestS = 0, bestIsPrior = false;
   for (const q of cands) {
     const qs = clampQuad(q, w - 1, h - 1);
-    const s = scoreQuad(qs, E) * (0.7 + 0.3 * Math.sqrt(quadArea(qs) / (w * h))) * interiorFactor(qs, E);
-    if (s > bestS) { bestS = s; best = qs; }
+    // Əvvəlki çərçivə artıq yoxlanılıb (məs. tünd başlığa qədər genişlənib) — qütblülük cəzası tətbiq olunmur
+    let s = scoreQuad(qs, E, q !== pq) * (0.7 + 0.3 * Math.sqrt(quadArea(qs) / (w * h))) * interiorFactor(qs, E);
+    if (q === pq) s *= 1.15;   // sabitlik: yeni namizəd açıq-aydın yaxşı olmasa, köhnəni saxla
+    if (s > bestS) { bestS = s; best = qs; bestIsPrior = q === pq; }
   }
   if (!best || bestS < 0.3) return { quad: defaultQuad(W, H), found: false, score: bestS };
+  if (bestIsPrior) {
+    const k = W / w;
+    return { quad: clampQuad(best.map(p => ({ x: p.x * k, y: p.y * k })), W, H), found: true, score: bestS, tracked: true };
+  }
 
   best = expandQuad(best, lines, E);
   best = refine(best, E, [2, 1]);

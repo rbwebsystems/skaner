@@ -2,9 +2,11 @@
 import { detectCore, detectSize } from './scanner.js';
 
 let canvas = null, g = null;
+let last = null, misses = 0;   // izləmə vəziyyəti
 
 self.onmessage = (e) => {
-  const { bitmap, W, H, id } = e.data;
+  const { bitmap, W, H, id, reset } = e.data;
+  if (reset) { last = null; misses = 0; }
   try {
     const { w, h } = detectSize(W, H);
     if (!canvas || canvas.width !== w || canvas.height !== h) {
@@ -13,7 +15,9 @@ self.onmessage = (e) => {
     }
     g.drawImage(bitmap, 0, 0, w, h);
     bitmap.close();
-    const res = detectCore(g.getImageData(0, 0, w, h).data, w, h, W, H);
+    const res = detectCore(g.getImageData(0, 0, w, h).data, w, h, W, H, last);
+    if (res.found) { last = res.quad; misses = 0; }
+    else if (++misses > 3) last = null;     // sənəd həqiqətən itdi
     self.postMessage({ id, ...res });
   } catch (err) {
     self.postMessage({ id, error: String(err) });

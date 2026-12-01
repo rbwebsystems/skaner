@@ -1,5 +1,5 @@
 import {
-  loadToCanvas, canvasFromSource, detectDocument, detectSize, defaultQuad, warp, enhance,
+  loadToCanvas, canvasFromSource, detectDocument, detectCore, detectSize, defaultQuad, warp, enhance,
   rotateCanvas, canvasToBlob, makeCanvas, MODES,
 } from './scanner.js';
 import { buildPdf } from './pdf.js';
@@ -165,7 +165,7 @@ function videoRect() {
 // ---- Canlı aşkarlama: ağır iş Web Worker-də, çərçivə isə requestAnimationFrame ilə hamar çəkilir
 let detector = null;          // Worker | false (dəstəklənmir)
 let detectBusy = false, detectStarted = 0, lastMainDetect = 0, lastFound = 0;
-let targetQuad = null, drawnQuad = null, drawAlpha = 0, rafId = 0;
+let targetQuad = null, drawnQuad = null, drawAlpha = 0, rafId = 0, needReset = true, pendingQuad = null;
 
 function getDetector() {
   if (detector !== null) return detector;
@@ -193,7 +193,8 @@ async function detectTick() {
       let bmp;
       try { bmp = await createImageBitmap(video, { resizeWidth: w, resizeHeight: h, resizeQuality: 'low' }); }
       catch { bmp = await createImageBitmap(video); }
-      wk.postMessage({ bitmap: bmp, W, H }, [bmp]);
+      wk.postMessage({ bitmap: bmp, W, H, reset: needReset }, [bmp]);
+      needReset = false;
       return;
     } catch (e) {
       console.warn('worker detect:', e);
@@ -203,7 +204,9 @@ async function detectTick() {
   // Ehtiyat yol: əsas axında, amma seyrək
   if (now - lastMainDetect < 400) { detectBusy = false; return; }
   lastMainDetect = now;
-  onDetect(detectDocument(video));
+  { const W2 = video.videoWidth, H2 = video.videoHeight; const sz = detectSize(W2, H2);
+    const c = makeCanvas(sz.w, sz.h), cg = c.getContext('2d', { willReadFrequently: true }); cg.drawImage(video, 0, 0, sz.w, sz.h);
+    onDetect(detectCore(cg.getImageData(0, 0, sz.w, sz.h).data, sz.w, sz.h, W2, H2, targetQuad)); }
 }
 
 function onDetect(r) {
@@ -214,7 +217,17 @@ function onDetect(r) {
   const now = performance.now();
   if (r.found) {
     lastFound = now;
-    targetQuad = r.quad;
+    // Ölü zona + hamarlama: kiçik dəyişikliklərdə çərçivə yerində qalsın, böyük hərəkətdə dərhal getsin
+    // Yeni mövqe yalnız iki ardıcıl kadr onu təsdiqləyəndə qəbul olunur (təsadüfi sıçrayışlar atılır)
+    const size = Math.max(video.videoWidth, video.videoHeight) || 1;
+    const diff = (a, b) => Math.max(...a.map((p, i) => Math.hypot(p.x - b[i].x, p.y - b[i].y)));
+    if (!targetQuad) { targetQuad = r.quad; pendingQuad = null; }
+    else if (diff(r.quad, targetQuad) < size * 0.012) { pendingQuad = null; /* titrəmə — yerində saxla */ }
+    else if (pendingQuad && diff(r.quad, pendingQuad) < size * 0.015) {
+      // təsdiqləndi: iki nəticənin ortasına keç
+      targetQuad = r.quad.map((p, i) => ({ x: (p.x + pendingQuad[i].x) / 2, y: (p.y + pendingQuad[i].y) / 2 }));
+      pendingQuad = null;
+    } else pendingQuad = r.quad;
     hint.textContent = 'Sənəd tapıldı — çəkin';
     hint.classList.add('ok');
   } else if (now - lastFound > 700) {   // qısa itkilərdə yanıb-sönməsin
@@ -262,9 +275,10 @@ function drawOverlay() {
 
 function startDetect() {
   stopDetect();
-  targetQuad = drawnQuad = null;
+  targetQuad = drawnQuad = pendingQuad = null;
   drawAlpha = 0;
   detectBusy = false;
+  needReset = true;
   detectTimer = setInterval(detectTick, 150);
   rafId = requestAnimationFrame(drawOverlay);
 }
@@ -794,4 +808,4 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') {
 }
 
 // Test üçün
-window.__scanner = { openCrop, enhance, detectDocument, warp, generatePdf, get pages() { return pages; } };
+window.__scanner = { liveQuad: () => drawnQuad, openCrop, enhance, detectDocument, warp, generatePdf, get pages() { return pages; } };
