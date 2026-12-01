@@ -734,6 +734,8 @@ function rankFilter(arr, w, h, r, op) {
 // Kağızın işıqlanmasını (fonu) qiymətləndirir: mətni silir, kölgə/ləkə qalır.
 // Böyük tünd sahələr (şəkil, loqo, tünd başlıq, kənarda qalan masa) kağız sayılmır —
 // onların yerinə ətrafdakı kağızın rəngi qoyulur ki, "neqativ" kimi ağarmasınlar.
+// Sərhəd kəskinliyi bu həddən aşağıdırsa tünd sahə kölgədir (sınaq: çap 0.63–0.69, kölgə/barmaq 0.32–0.35)
+const SHADOW_SHARPNESS = 0.5;
 function estimateBackground(src) {
   const W = src.width, H = src.height;
   const S = 200 / Math.max(W, H);
@@ -784,6 +786,53 @@ function estimateBackground(src) {
     const ref = Math.max(nb[nb.length >> 1], 0.6 * paper);
     valid[by * gw + bx] = GL[by * gw + bx] >= 0.75 * ref ? 1 : 0;
   }
+  // 3b) Kölgə yoxsa tünd obyekt? Hər tünd sahə qrupunun sərhəd KƏSKİNLİYİ ölçülür:
+  //     çap olunmuş başlıq/şəkil kəskin kənarlıdır (qorunur), kölgə və barmaq yumşaq kənarlıdır (təmizlənir).
+  {
+    const comp = new Int32Array(GN).fill(-1);
+    let nc = 0;
+    const stack = [];
+    for (let k = 0; k < GN; k++) {
+      if (valid[k] || comp[k] >= 0) continue;
+      comp[k] = nc; stack.push(k);
+      while (stack.length) {
+        const q = stack.pop(), qx = q % gw, qy = (q / gw) | 0;
+        for (const [nx, ny] of [[qx - 1, qy], [qx + 1, qy], [qx, qy - 1], [qx, qy + 1]]) {
+          if (nx < 0 || ny < 0 || nx >= gw || ny >= gh) continue;
+          const j = ny * gw + nx;
+          if (!valid[j] && comp[j] < 0) { comp[j] = nc; stack.push(j); }
+        }
+      }
+      nc++;
+    }
+    if (nc) {
+      // Sərhəd boyunca profil: tünd blokun mərkəzindən qonşu kağız blokuna qədər (closing parlaqlığı ilə — mətnsiz)
+      const L = (x, y) => lum(C, Math.min(h - 1, Math.max(0, Math.round(y))) * w + Math.min(w - 1, Math.max(0, Math.round(x))));
+      const sharp = new Float32Array(nc), cnt = new Int32Array(nc);
+      for (let k = 0; k < GN; k++) {
+        if (valid[k]) continue;
+        const bx = k % gw, by = (k / gw) | 0;
+        for (const [nx, ny] of [[bx - 1, by], [bx + 1, by], [bx, by - 1], [bx, by + 1]]) {
+          if (nx < 0 || ny < 0 || nx >= gw || ny >= gh || !valid[ny * gw + nx]) continue;
+          // profil: tünd blokun içindən kağız blokunun içinə (2 blok uzunluğunda)
+          const ax = (bx + 0.5) * cell - (nx - bx) * cell * 0.5, ay = (by + 0.5) * cell - (ny - by) * cell * 0.5;
+          const ex = (nx + 0.5) * cell + (nx - bx) * cell * 0.5, ey = (ny + 0.5) * cell + (ny - by) * cell * 0.5;
+          const n = 2 * cell, prof = [];
+          for (let t = 0; t <= n; t++) prof.push(L(ax + (ex - ax) * t / n, ay + (ey - ay) * t / n));
+          const diff = Math.max(...prof) - Math.min(...prof);
+          if (diff < 20) continue;
+          let maxStep = 0;
+          for (let t = 0; t + 2 <= n; t++) maxStep = Math.max(maxStep, Math.abs(prof[t + 2] - prof[t]));
+          sharp[comp[k]] += maxStep / diff; cnt[comp[k]]++;
+        }
+      }
+      for (let k = 0; k < GN; k++) {
+        const c = comp[k];
+        if (c >= 0 && cnt[c] && sharp[c] / cnt[c] < SHADOW_SHARPNESS) valid[k] = 1;   // yumşaq kənar = kölgə
+      }
+    }
+  }
+
   // 4) Etibarsız blokları ətrafdakı kağızla doldur
   for (let pass = 0; pass < gw + gh; pass++) {
     let left = 0;
