@@ -205,7 +205,8 @@ function edgeMap(d, w, h) {
   for (let i = 0; i < N; i++) hist[(mag[i] * k) | 0]++;
   let acc = 0, p90 = mmax;
   for (let b = 0; b < bins; b++) { acc += hist[b]; if (acc >= N * 0.9) { p90 = b / k; break; } }
-  const thr = Math.min(70, Math.max(12, p90 * 0.5));
+  // Zəif kənarlar da (ağ masada ağ kağız) sayılsın: güclü daxili xətlər (cədvəl) həddi həddən artıq qaldırmasın
+  const thr = Math.min(40, Math.max(12, p90 * 0.35));
   return { w, h, mag, gx, gy, thr, L, P, d };
 }
 
@@ -299,19 +300,44 @@ function interiorFactor(q, E) {
   for (let u = 0.3; u <= 0.701; u += 0.1) for (let v = 0.3; v <= 0.701; v += 0.1) { const c = at(u, v); if (c) cs.push(c); }
   if (cs.length < 5) return 1;
   const center = [0, 1, 2].map(i => med(cs.map(c => c[i])));
-  const ring = 0.04;
+  // Kənar zolağı tək xətt deyil, 3–7.5% enli bant: təsadüfən oraya düşən nazik xətt (alt xətt, kolontitul) nəticəni pozmasın
+  const RINGS = [0.03, 0.045, 0.06, 0.075];
   const sides = [
-    t => at(t, ring), t => at(1 - ring, t), t => at(t, 1 - ring), t => at(ring, t),
+    (t, r) => at(t, r), (t, r) => at(1 - r, t), (t, r) => at(t, 1 - r), (t, r) => at(r, t),
   ];
-  let bad = 0;
+  let bad = 0, chaotic = 0;
   for (const f of sides) {
     const cc = [];
-    for (let t = 0.2; t <= 0.801; t += 0.05) { const c = f(t); if (c) cc.push(c); }
+    for (let t = 0.2; t <= 0.801; t += 0.05) for (const r of RINGS) { const c = f(t, r); if (c) cc.push(c); }
     if (cc.length < 4) continue;
     const m = [0, 1, 2].map(i => med(cc.map(c => c[i])));
-    if (Math.hypot(m[0] - center[0], m[1] - center[1], m[2] - center[2]) > 35) bad++;
+    if (Math.hypot(m[0] - center[0], m[1] - center[1], m[2] - center[2]) > 35) {
+      bad++;
+      // Səpələnmə: tünd başlıq bircinslidir (qorunur), naxışlı masa/fon isə qarışıqdır (sənəd deyil)
+      const spread = med(cc.map(c => Math.hypot(c[0] - m[0], c[1] - m[1], c[2] - m[2])));
+      if (spread > 25) chaotic++;
+    }
   }
-  return bad >= 3 ? 0.6 : 1;
+  if (bad >= 3) return 0.6;
+  return chaotic ? 0.7 : 1;
+}
+
+// Köhnə tərəf (a-b) ilə yeni tərəf (na-nb) arasındakı zolaq bircinslidirmi?
+// Tünd başlıq zolağı — bəli (genişlənmə doğrudur); naxışlı masa/fon — xeyr.
+function stripUniform(a, b, na, nb, E) {
+  const { w, h, d } = E;
+  const cc = [];
+  for (let t = 0.15; t <= 0.851; t += 0.05) for (const f of [0.3, 0.5, 0.7]) {
+    const x = Math.round(a.x + (b.x - a.x) * t + ((na.x + (nb.x - na.x) * t) - (a.x + (b.x - a.x) * t)) * f);
+    const y = Math.round(a.y + (b.y - a.y) * t + ((na.y + (nb.y - na.y) * t) - (a.y + (b.y - a.y) * t)) * f);
+    if (x < 0 || y < 0 || x >= w || y >= h) continue;
+    const j = (y * w + x) * 4;
+    cc.push([d[j], d[j + 1], d[j + 2]]);
+  }
+  if (cc.length < 8) return false;
+  const med = arr => { const s = arr.slice().sort((x, y) => x - y); return s[s.length >> 1]; };
+  const m = [0, 1, 2].map(i => med(cc.map(c => c[i])));
+  return med(cc.map(c => Math.hypot(c[0] - m[0], c[1] - m[1], c[2] - m[2]))) < 25;
 }
 
 function lineThrough(p1, p2) {
@@ -356,7 +382,7 @@ function expandQuad(q, lines, E) {
       const dist = Math.hypot(o[0] - ref[0], o[1] - ref[1], o[2] - ref[2]);
       const din = outsideColor(a, b, E);                 // köhnə tərəfin xarici = yeni zolaq
       const distIn = din ? Math.hypot(din[0] - ref[0], din[1] - ref[1], din[2] - ref[2]) : 0;
-      if (dist < 45 && distIn > dist + 25) { best = nq; bestD = dn; }
+      if (dist < 45 && distIn > dist + 25 && stripUniform(a, b, na, nb, E)) { best = nq; bestD = dn; }
     }
     if (best) q = best;
   }
@@ -379,6 +405,56 @@ function quadOK(q, w, h) {
   return true;
 }
 
+// İki iç-içə dördbucaqlı arasındakı zolaq kağız rəngindədirmi? (cədvəl→kağız kənarı: ağ boşluq — bəli;
+// kağız→naxışlı masa / kitab: fərqli rəng — xeyr). Müqayisə daxili dördbucaqlının ortası ilə aparılır.
+function bandIsPaper(inner, outer, E) {
+  const { w, h, d } = E;
+  const px = (x, y) => {
+    x = Math.round(x); y = Math.round(y);
+    if (x < 0 || y < 0 || x >= w || y >= h) return null;
+    const j = (y * w + x) * 4;
+    return [d[j], d[j + 1], d[j + 2]];
+  };
+  const med = arr => { const s = arr.slice().sort((a, b) => a - b); return s[s.length >> 1]; };
+  // daxili dördbucaqlının ortasındakı kağız (median — mətn/xətlər təsir etməsin)
+  const cs = [];
+  for (let u = 0.3; u <= 0.71; u += 0.1) for (let v = 0.3; v <= 0.71; v += 0.1) {
+    const t = { x: inner[0].x + (inner[1].x - inner[0].x) * u, y: inner[0].y + (inner[1].y - inner[0].y) * u };
+    const b = { x: inner[3].x + (inner[2].x - inner[3].x) * u, y: inner[3].y + (inner[2].y - inner[3].y) * u };
+    const c = px(t.x + (b.x - t.x) * v, t.y + (b.y - t.y) * v);
+    if (c) cs.push(c);
+  }
+  if (cs.length < 5) return false;
+  const center = [0, 1, 2].map(i => med(cs.map(c => c[i])));
+  let good = 0, sides = 0;
+  for (let k = 0; k < 4; k++) {
+    const a1 = inner[k], b1 = inner[(k + 1) % 4], a2 = outer[k], b2 = outer[(k + 1) % 4];
+    const gap = Math.hypot((a1.x + b1.x - a2.x - b2.x) / 2, (a1.y + b1.y - a2.y - b2.y) / 2);
+    if (gap < 3) { good++; sides++; continue; }        // bu tərəf demək olar eynidir
+    const cc = [];
+    for (let t = 0.2; t <= 0.81; t += 0.05) {
+      const pi = { x: a1.x + (b1.x - a1.x) * t, y: a1.y + (b1.y - a1.y) * t };
+      const po = { x: a2.x + (b2.x - a2.x) * t, y: a2.y + (b2.y - a2.y) * t };
+      for (const f of [0.35, 0.5, 0.65]) { const c = px(pi.x + (po.x - pi.x) * f, pi.y + (po.y - pi.y) * f); if (c) cc.push(c); }
+    }
+    if (cc.length < 6) continue;
+    sides++;
+    const m = [0, 1, 2].map(i => med(cc.map(c => c[i])));
+    if (Math.hypot(m[0] - center[0], m[1] - center[1], m[2] - center[2]) < 30) good++;
+  }
+  return sides >= 3 && good === sides;
+}
+
+// Nöqtə qabarıq dördbucaqlının içindədirmi (saat əqrəbi sırası, tol piksel güzəşt)
+function insideQuad(p, q, tol = 0) {
+  for (let i = 0; i < 4; i++) {
+    const a = q[i], b = q[(i + 1) % 4];
+    const ex = b.x - a.x, ey = b.y - a.y, len = Math.hypot(ex, ey) || 1;
+    if ((ex * (p.y - a.y) - ey * (p.x - a.x)) / len < -tol) return false;
+  }
+  return true;
+}
+
 function orderQuad(pts) {
   const cx = pts.reduce((s, p) => s + p.x, 0) / 4, cy = pts.reduce((s, p) => s + p.y, 0) / 4;
   const sorted = pts.slice().sort((a, b) => Math.atan2(a.y - cy, a.x - cx) - Math.atan2(b.y - cy, b.x - cx));
@@ -393,7 +469,7 @@ function clampQuad(q, W, H) {
 }
 
 // ---- Hough xətləri
-function houghLines(E, maxLines = 24) {
+function houghLines(E, maxLines = 36) {
   const { w, h, mag, gx, gy, thr } = E;
   const T = 180, D = Math.ceil(Math.hypot(w, h)), R = 2 * D + 1;
   const acc = new Float32Array(T * R);
@@ -556,6 +632,17 @@ export function detectCore(d, w, h, W, H, prior = null, fast = false) {
   const hor = [], ver = [];
   for (const l of lines) (Math.abs(l.s) > Math.abs(l.c) ? hor : ver).push(l);
   const H8 = hor.slice(0, 9), V8 = ver.slice(0, 9);
+  // Ən xarici xətləri də əlavə et: cədvəlin onlarla güclü xətti kağızın zəif kənarlarını
+  // "ən güclü 9" siyahısından sıxışdırıb çıxarmasın (sənədin sərhədi həmişə ən kənardadır)
+  const addExtremes = (group, set, posFn) => {
+    if (!group.length) return;
+    const minV = group[0].v * 0.2;
+    const ok = group.filter(l => l.v >= minV);
+    const sorted = ok.slice().sort((a, b) => posFn(a) - posFn(b));
+    for (const l of [sorted[0], sorted[sorted.length - 1]]) if (l && !set.includes(l)) set.push(l);
+  };
+  addExtremes(hor, H8, l => (l.r - l.c * w / 2) / l.s);   // y mövqeyi (mərkəzdə)
+  addExtremes(ver, V8, l => (l.r - l.s * h / 2) / l.c);   // x mövqeyi (mərkəzdə)
   for (let a = 0; a < H8.length; a++) for (let b = a + 1; b < H8.length; b++)
     for (let c = 0; c < V8.length; c++) for (let e = c + 1; e < V8.length; e++) {
       const p = [intersect(H8[a], V8[c]), intersect(H8[a], V8[e]), intersect(H8[b], V8[e]), intersect(H8[b], V8[c])];
@@ -578,14 +665,40 @@ export function detectCore(d, w, h, W, H, prior = null, fast = false) {
 
   // Qiymətləndir: kənar dəstəyi × ölçü (böyük sənədə üstünlük)
   let best = null, bestS = 0, bestIsPrior = false;
+  const scored = [];
   for (const q of cands) {
     const qs = clampQuad(q, w - 1, h - 1);
     // Əvvəlki çərçivə artıq yoxlanılıb (məs. tünd başlığa qədər genişlənib) — qütblülük cəzası tətbiq olunmur
-    let s = scoreQuad(qs, E, q !== pq) * (0.7 + 0.3 * Math.sqrt(quadArea(qs) / (w * h))) * interiorFactor(qs, E);
-    if (q === pq) s *= 1.15;   // sabitlik: yeni namizəd açıq-aydın yaxşı olmasa, köhnəni saxla
-    if (s > bestS) { bestS = s; best = qs; bestIsPrior = q === pq; }
+    const raw = scoreQuad(qs, E, q !== pq);
+    let s0 = raw * (0.7 + 0.3 * Math.sqrt(quadArea(qs) / (w * h)));
+    if (q === pq) s0 *= 1.15;   // sabitlik: yeni namizəd açıq-aydın yaxşı olmasa, köhnəni saxla
+    scored.push({ q: qs, s0, raw, prior: q === pq });
+  }
+  // Daxili uyğunluq bahalıdır — yalnız ən yaxşı 30 namizəd üçün
+  scored.sort((a, b) => b.s0 - a.s0);
+  for (const c of scored.slice(0, 30)) {
+    c.inner = interiorFactor(c.q, E);
+    c.s = c.s0 * c.inner;
+    if (c.s > bestS) { bestS = c.s; best = c.q; bestIsPrior = c.prior; }
   }
   if (!best || bestS < 0.3) return { quad: defaultQuad(W, H), found: false, score: bestS };
+
+  // Xarici çərçivə qaydası: seçilmişi tamamilə əhatə edən, kənarları real olan və içi kağız rəngində
+  // olan daha böyük dördbucaqlı varsa — o sənədin özüdür (seçilmiş isə içindəki cədvəl/başlıqdır).
+  // Kitab/qovluq kimi daha böyük əşya interiorFactor < 1 olduğu üçün seçilmir.
+  {
+    const bestArea = quadArea(best);
+    let outer = null, outerArea = bestArea * 1.12;
+    for (const c of scored) {
+      if (c.raw < 0.45 || c.s0 < bestS * 0.55) continue;
+      const a = quadArea(c.q);
+      if (a <= outerArea || !best.every(p => insideQuad(p, c.q, 2))) continue;   // ucuz yoxlamalar əvvəl
+      if (c.inner === undefined) c.inner = interiorFactor(c.q, E);
+      if (c.inner < 1 || !bandIsPaper(best, c.q, E)) continue;
+      outer = c.q; outerArea = a;
+    }
+    if (outer) { best = outer; bestIsPrior = false; }
+  }
   if (bestIsPrior) {
     const k = W / w;
     return { quad: clampQuad(best.map(p => ({ x: p.x * k, y: p.y * k })), W, H), found: true, score: bestS, tracked: true };
